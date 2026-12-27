@@ -14,7 +14,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: netdoctor
-          image: netdoctor:1.2.0          # build and push your own image from the Dockerfile
+          image: netdoctor:1.3.0          # build and push your own image from the Dockerfile
           args: ["--config", "/etc/netdoctor/netdoctor.toml", "--watch", "--metrics-bind", "0.0.0.0"]
           ports: [{containerPort: 9877, name: metrics}]
           envFrom: [{secretRef: {name: netdoctor-secrets}}]   # NETDOCTOR_WEBHOOK_URL / _SECRET / NETDOCTOR_METRICS_TOKEN

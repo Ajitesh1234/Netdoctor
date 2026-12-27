@@ -11,12 +11,12 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import TextIO
 
-from . import __version__, report
+from . import __version__, local, protocols, report
 from .fsutil import atomic_write_text, open_private
 from .htmlreport import render_html
 from .logsetup import setup_logging
 from .metrics import MetricsServer, render_prometheus
-from .models import SessionReport, Status
+from .models import Culprit, SessionReport, Status, to_plain
 from .notify import WebhookConfig, WebhookNotifier, redact_url
 from .runner import run
 from .settings import (
@@ -47,13 +47,32 @@ def build_parser() -> argparse.ArgumentParser:
     bool_opt = argparse.BooleanOptionalAction
     p = argparse.ArgumentParser(
         prog="netdoctor",
-        description="Diagnose why a website is slow or unreachable: DNS, TCP, TLS, HTTP, ICMP, path.",
+        description="Find out what is wrong with a website, server or connection, and whose fault it is.",
         epilog=(
             "Exit codes: 0 healthy, 1 degraded, 2 usage error, 3 failing, 130 interrupted (Ctrl-C), 143 terminated (SIGTERM). "
             "Precedence: built-in defaults < --config file < command-line flags."
         ),
     )
-    p.add_argument("targets", nargs="*", metavar="TARGET", help="host, host:port or URL (http/https)")
+    p.add_argument(
+        "targets", nargs="*", metavar="TARGET", help="host, host:port or URL (http, https, ssh, smtp, ntp, ...)"
+    )
+    p.add_argument("-s", "--simple", action="store_true", help="short plain-language answer")
+    p.add_argument("--check-internet", action="store_true", help="check this computer's own internet connection")
+    p.add_argument("--list-protocols", action="store_true", help="list the protocols that can be checked and exit")
+    p.add_argument(
+        "--audit", action="store_true", help="security audit: TLS versions, HTTP headers, DNSSEC, CAA, SPF, DMARC"
+    )
+    p.add_argument(
+        "--ports",
+        metavar="LIST",
+        help="check open TCP ports: 'common' or e.g. 22,80,8000-8010 (only hosts you may test)",
+    )
+    p.add_argument(
+        "--reference",
+        action=bool_opt,
+        default=None,
+        help="compare with well-known sites when a target has a problem (default: on)",
+    )
     p.add_argument("--sites", nargs="+", default=[], metavar="TARGET", help="alias for positional targets")
     p.add_argument("--config", metavar="FILE", help="TOML config file (unknown keys are an error)")
     p.add_argument(
@@ -190,9 +209,10 @@ def resolve_settings(args: argparse.Namespace) -> Settings:
     return settings
 
 
-def validate_settings(settings: Settings) -> None:
+def validate_settings(settings: Settings, *, need_targets: bool = True) -> None:
     """Cross-field validation. Raises SettingsError/TargetError/ValueError before any network traffic."""
-    parse_targets(settings.targets)
+    if need_targets:
+        parse_targets(settings.targets)
     parse_mode(settings.out_mode)
     if settings.ca_bundle and not os.path.isfile(settings.ca_bundle):
         raise SettingsError(f"ca_bundle file not found: {settings.ca_bundle}")
@@ -210,14 +230,74 @@ def validate_settings(settings: Settings) -> None:
     settings.to_config()  # validates every numeric range
 
 
+def _list_protocols() -> int:
+    rows = [
+        f"  {p.name + '://':<15}{p.port or '-':>6} {p.transport}  {p.description}" for p in protocols.all_protocols()
+    ]
+    web = "  http(s)://        80/443 tcp  Websites (the default)"
+    _write_stdout("\n".join(["Protocols (netdoctor PROTOCOL://host[:port]):", web, *rows]) + "\n")
+    return EXIT_HEALTHY
+
+
+def _check_internet(s: Settings) -> int:
+    try:
+        result = local.check_internet(s.to_config())
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    if s.format == "json":
+        text = json.dumps(to_plain(result), indent=2) + "\n"
+    elif s.format == "simple":
+        text = report.explain_connection(result) + "\n"
+    else:
+        ascii_only = s.ascii or not _can_encode(sys.stdout, _SYMBOLS)
+        text = report.render_connection(result, ascii_only=ascii_only, color=_use_color(s.color))
+    if s.out:
+        try:
+            atomic_write_text(s.out, text, mode=parse_mode(s.out_mode))
+        except OSError as exc:
+            print(f"netdoctor: error: cannot write {s.out}: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+    else:
+        _write_stdout(text)
+    if any(i.grade == "fail" for i in result.items):
+        return EXIT_FAILING
+    warned = any(i.grade == "warn" for i in result.items)
+    return EXIT_DEGRADED if warned or result.verdict.culprit is Culprit.UNKNOWN else EXIT_HEALTHY
+
+
+def _ask(settings: Settings) -> None:
+    """Run with no arguments in a terminal: ask what to check, and answer in plain language."""
+    sys.stderr.write("Website or server to check (or press Enter to check your own internet): ")
+    sys.stderr.flush()
+    answer = sys.stdin.readline().strip()
+    settings.targets = answer.split()
+    settings.format = "simple"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.list_protocols:
+        return _list_protocols()
+    internet = args.check_internet
     try:
         settings = resolve_settings(args)
-        if not settings.targets:
+        if internet and (args.targets or args.sites or settings.watch):
+            parser.error("--check-internet takes no TARGET and cannot be combined with --watch")
+        no_arguments = (list(argv) if argv is not None else sys.argv[1:]) == []
+        if not settings.targets and no_arguments and sys.stdin and sys.stdin.isatty():
+            try:
+                _ask(settings)
+            except KeyboardInterrupt:
+                print(file=sys.stderr)
+                return EXIT_INTERRUPTED
+            internet = not settings.targets
+        if not settings.targets and not internet:
             parser.error("at least one TARGET is required (or set 'targets' in the config file)")
-        validate_settings(settings)
+        if internet:
+            settings.targets = []
+        validate_settings(settings, need_targets=not internet)
         try:
             setup_logging(settings.verbose, settings.log_format, settings.log_file)
         except OSError as exc:
@@ -230,6 +310,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.print_config:
             print(json.dumps(settings.redacted(), indent=2))
             return EXIT_HEALTHY
+        if internet:
+            return _check_internet(settings)
         if settings.watch:
             return _watch(settings)
         return _one_shot(settings)
@@ -240,6 +322,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 # --------------------------------------------------------------------------- one-shot
 def _render(session: SessionReport, s: Settings) -> str:
+    if s.format == "simple":
+        return "\n\n".join(report.explain_report(r) for r in session.reports) + "\n"
     if s.format == "json":
         return report.render_json(session) + "\n"
     if s.format == "markdown":

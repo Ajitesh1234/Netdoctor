@@ -28,8 +28,8 @@ from urllib.parse import urlsplit
 from .. import __version__
 from ..config import Config
 from ..models import DnsResult, ResolverAnswer
-from ..target import Target
-from .util import classify_exception, classify_gaierror, ms, run_with_timeout, short_error
+from ..target import Target, is_local_name
+from .util import classify_exception, classify_gaierror, deadline, ms, run_with_timeout, short_error
 
 log = logging.getLogger(__name__)
 
@@ -118,25 +118,27 @@ def _doh_exchange(url: str, host: str, qtype: int, timeout: float, ca_bundle: st
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout, context=ctx)
     try:
-        conn.request(
-            "POST",
-            (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
-            body=build_query(host, 0, qtype),  # RFC 8484 section 4.1: ID SHOULD be 0
-            headers={
-                "Content-Type": "application/dns-message",
-                "Accept": "application/dns-message",
-                "User-Agent": f"netdoctor/{__version__}",
-            },
-        )
-        resp = conn.getresponse()
-        if resp.status != 200:
-            raise ValueError(f"DoH server returned HTTP {resp.status}")
-        ctype = (resp.getheader("Content-Type") or "").split(";")[0].strip().lower()
-        if ctype != "application/dns-message":
-            raise ValueError(f"unexpected DoH content type {ctype!r}")
-        data = resp.read(MAX_DOH_BYTES + 1)
-        if len(data) > MAX_DOH_BYTES:
-            raise ValueError("DoH response too large")
+        conn.connect()
+        with deadline(conn.sock, timeout * 2):
+            conn.request(
+                "POST",
+                (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
+                body=build_query(host, 0, qtype),  # RFC 8484 section 4.1: ID SHOULD be 0
+                headers={
+                    "Content-Type": "application/dns-message",
+                    "Accept": "application/dns-message",
+                    "User-Agent": f"netdoctor/{__version__}",
+                },
+            )
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raise ValueError(f"DoH server returned HTTP {resp.status}")
+            ctype = (resp.getheader("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/dns-message":
+                raise ValueError(f"unexpected DoH content type {ctype!r}")
+            data = resp.read(MAX_DOH_BYTES + 1)
+            if len(data) > MAX_DOH_BYTES:
+                raise ValueError("DoH response too large")
     finally:
         conn.close()
     return parse_response(data, 0)
@@ -224,8 +226,9 @@ def _system_lookup(host: str, timeout: float) -> DnsResult:
 def check_dns(target: Target, cfg: Config) -> DnsResult:
     if target.is_ip:
         return DnsResult(True, [target.host], skipped=True)
-    doh = cfg.doh_servers if cfg.dns_compare else ()
-    udp = cfg.resolvers if cfg.dns_compare else ()
+    compare = cfg.dns_compare and not is_local_name(target.host)
+    doh = cfg.doh_servers if compare else ()
+    udp = cfg.resolvers if compare else ()
     with ThreadPoolExecutor(max_workers=1 + len(udp) + len(doh)) as pool:
         system_future = pool.submit(_system_lookup, target.host, cfg.timeout)
         public_futures = [pool.submit(query_resolver, s, target.host, cfg.timeout) for s in udp]

@@ -18,7 +18,7 @@ Release assets carry a SHA-256 list and a Sigstore **build-provenance attestatio
 
 ```bash
 sha256sum -c SHA256SUMS
-gh attestation verify netdoctor_cli-1.2.0-py3-none-any.whl --repo Ajitesh1234/Netdoctor
+gh attestation verify netdoctor_cli-1.3.0-py3-none-any.whl --repo Ajitesh1234/Netdoctor
 ```
 
 ## One-shot checks (cron, CI, scripts)

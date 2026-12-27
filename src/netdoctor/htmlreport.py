@@ -16,7 +16,7 @@ from __future__ import annotations
 from html import escape
 
 from .models import Finding, SessionReport, Severity, Status, TargetReport
-from .report import check_lines
+from .report import GRADE_SEVERITY, audit_text, check_lines, ports_text, verdict_text
 
 _SYMBOL = {Severity.OK: "✔", Severity.INFO: "ℹ", Severity.WARNING: "⚠", Severity.CRITICAL: "✖"}
 _LABEL = {Severity.OK: "OK", Severity.INFO: "Info", Severity.WARNING: "Warning", Severity.CRITICAL: "Critical"}
@@ -76,8 +76,24 @@ def _target_section(i: int, rep: TargetReport) -> str:
 <table><caption>Checks performed</caption>
 <thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Detail</th></tr></thead>
 <tbody>{rows}</tbody></table>
-<h3>Findings</h3><ul class="findings">{"".join(_finding(f) for f in rep.findings)}</ul>{trace}
+<h3>Findings</h3><ul class="findings">{"".join(_finding(f) for f in rep.findings)}</ul>{_extras(rep)}{trace}
 </section>"""
+
+
+def _extras(rep: TargetReport) -> str:
+    out = ""
+    verdict = verdict_text(rep)
+    if verdict:
+        out += f"<p><strong>Verdict:</strong> {escape(verdict)}</p>"
+    if rep.ports:
+        out += f"<h3>Ports</h3><p>{escape(ports_text(rep))}</p>"
+    if rep.audit:
+        rows = "".join(
+            f"<li>{_SYMBOL[GRADE_SEVERITY[i.grade]]} {_LABEL[GRADE_SEVERITY[i.grade]]}: {escape(audit_text(i))}</li>"
+            for i in rep.audit
+        )
+        out += f'<h3>Security audit</h3><ul class="findings">{rows}</ul>'
+    return out
 
 
 def render_html(session: SessionReport) -> str:

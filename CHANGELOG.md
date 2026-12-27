@@ -4,6 +4,39 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 and the project follows [Semantic Versioning](https://semver.org/). JSON output is versioned separately
 via `schema_version`.
 
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Verdict:** every report names who is at fault (your network, your DNS, the path, the website, or unknown), with a
+  confidence level and evidence. Well-known sites are compared only when a target has a problem (`--no-reference` to disable).
+- **33 protocols** besides the web: `ssh://`, `smtp://`, `imap://`, `postgres://`, `ntp://`, `quic://` and more (`--list-protocols`).
+- **Security audit** (`--audit`) and **port check** (`--ports`).
+- **Internet check** (`--check-internet`), a plain-language mode (`--simple`), and a prompt when run with no arguments.
+- **Python:** `diagnose` accepts settings as keywords; new `diagnose_async`, `audit`, `check_internet`, `scan_ports`, `list_protocols`.
+- Accuracy scorecard (`scripts/scorecard.py`) and a check against real server software (`scripts/verify_real_servers.py`).
+
+### Fixed
+- A network without IPv6 made healthy sites look broken.
+- A resent TCP handshake was reported as large latency and jitter; it is now counted as packet loss.
+- Normal CDN answers were reported as possible DNS tampering; differing addresses are now checked against the certificate.
+- A slow page behind a redirect was not reported as slow.
+- A newly issued short-lived certificate was reported as about to expire.
+- Only the first address of each IP family was tested.
+- `localhost` was reported as sinkholed, and local names were sent to public resolvers.
+- Control characters in server banners, headers or certificate names could reach the terminal.
+- A redirect to a bad certificate was reported as healthy.
+- DNS blocking that answers with a dead or local address was blamed on the website.
+- A server that sends its reply one byte at a time could hold a run for a very long time.
+- Server text could inject links or images into Markdown reports.
+
+### Changed
+- `ftp://` and other supported protocol schemes are accepted as targets instead of being rejected.
+- Loss seen only by ping, with clean TCP connections, is now informational.
+- A page that cannot be loaded at all is now `failing` (exit 3), not `degraded`. This affects `HTTP_FAILED`,
+  `TLS_INTERFERENCE`, `TLS_HANDSHAKE_FAILED` and `TLS_UNTRUSTED_ISSUER`. **Check automation that relies on exit code 1.**
+- An unknown certificate issuer is no longer blamed on the network path; the verdict is `unknown`.
+- JSON output only gains fields; `schema_version` is unchanged.
+
 ## [1.2.0] - 2026-10-23
 
 Hardening and integration release: security review artefacts, alerting, metrics, richer DNS checks and a signed release pipeline.

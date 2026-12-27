@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "netdoctor-cli"
 dynamic = ["version"]
-description = "Explain why a website is slow or unreachable: DNS (incl. DoH), TCP, TLS, HTTP, ICMP diagnostics with root-cause analysis, continuous monitoring, Prometheus metrics and signed webhooks. Standard library only."
+description = "Find out what is wrong with a website, server or connection, and whose fault it is: web and 33 other protocols, plain-language verdicts, security audit, monitoring. Standard library only."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -81,6 +81,8 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "C4", "SIM", "RUF", "BLE", "N"]
 ignore = ["S101", "E501", "S603", "S607", "SIM108", "RUF001"]
 
 [tool.ruff.lint.per-file-ignores]
+# starts real servers on 127.0.0.1 for a manual check; needs shell commands and readable temp dirs
+"scripts/verify_real_servers.py" = ["S103", "S602"]
 "tests/*" = ["S", "B"]
 
 [tool.mypy]

@@ -21,6 +21,9 @@ security:
 docs:
 	python scripts/gen_docs.py
 
+scorecard:
+	python scripts/scorecard.py
+
 test:
 	pytest --cov --cov-report=term-missing
 

@@ -2,7 +2,20 @@
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
+
+
+def split_endpoint(endpoint: str) -> tuple[str, int]:
+    """``"1.1.1.1:443"`` or ``"[2606:4700::1111]:443"`` -> ``(address, port)``. IP literals only."""
+    host, _, port = endpoint.rpartition(":")
+    try:
+        address, number = str(ipaddress.ip_address(host.strip("[]"))), int(port)
+    except ValueError as exc:
+        raise ValueError(f"reference endpoint must be IP:port, got {endpoint!r}") from exc
+    if not 1 <= number <= 65535:
+        raise ValueError(f"invalid port in reference endpoint {endpoint!r}")
+    return address, number
 
 
 @dataclass(frozen=True)
@@ -24,6 +37,14 @@ class Config:
     """PEM file of trusted CAs used *instead of* the system store (e.g. a corporate CA)."""
     resolvers: tuple[str, ...] = ("1.1.1.1", "8.8.8.8")
     """Public resolvers used to cross-check the system resolver."""
+    max_addresses: int = 4
+    """Addresses probed per IP family when a name has several."""
+    reference: tuple[str, ...] = ("1.1.1.1:443", "8.8.8.8:443")
+    """``IP:port`` endpoints compared against when a target has a problem; ``()`` disables."""
+    audit: bool = False
+    """Also run the security audit (TLS versions, HTTP headers, DNS records)."""
+    ports: tuple[int, ...] = ()
+    """TCP ports to check for being open; only scan hosts you may test."""
     doh_servers: tuple[str, ...] = ()
     """RFC 8484 DNS-over-HTTPS endpoints (https:// URLs) for an encrypted cross-check."""
 
@@ -41,6 +62,12 @@ class Config:
             raise ValueError("samples must be between 1 and 50")
         if not 1 <= self.workers <= 32:
             raise ValueError("workers must be between 1 and 32")
+        if not 1 <= self.max_addresses <= 16:
+            raise ValueError("max_addresses must be between 1 and 16")
+        for endpoint in self.reference:
+            split_endpoint(endpoint)
+        if len(self.ports) > 1024 or not all(1 <= p <= 65535 for p in self.ports):
+            raise ValueError("ports must be at most 1024 values between 1 and 65535")
         for url in self.doh_servers:
             if not url.startswith("https://"):
                 raise ValueError(f"DoH server must be an https:// URL: {url!r}")

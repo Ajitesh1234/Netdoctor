@@ -7,19 +7,23 @@ or removed). It is a description of design intent plus evidence, **not** a third
 ## 1. What NetDoctor is
 
 A diagnostic CLI and library. It makes outbound network requests to targets you name, to public DNS
-resolvers (optional), and to a webhook you configure (optional). It has **no inbound surface** except the
+resolvers and reference addresses (optional), and to a webhook you configure (optional). It has **no inbound surface** except the
 optional watch-mode metrics endpoint. It stores nothing, phones home nowhere, and has **zero runtime
 dependencies** (Python standard library only), so there is no third-party code in the runtime to audit.
 
 ### Data that leaves the machine
 | Destination | Data | When |
 | --- | --- | --- |
-| Each target | DNS lookups, TCP/TLS handshakes, one HTTP `GET` (`User-Agent: netdoctor/<version>`; the body is never downloaded) | always |
+| Each target | DNS lookups, TCP/TLS handshakes, one HTTP `GET` (`User-Agent: netdoctor/<version>`; the body is never downloaded), or the opening exchange of the chosen protocol, without credentials | always |
+| Each target | handshakes with old TLS versions, connects to the listed ports | only with `--audit` / `--ports` |
+| Reference addresses (`1.1.1.1:443`, `8.8.8.8:443`) | a TCP connection, no data | when a target has a problem, unless `--no-reference` or `--no-dns-compare` |
+| `example.com`, `cloudflare.com`, `connectivitycheck.gstatic.com`, `pool.ntp.org`, reference addresses | lookups, one `GET`, one time request | only with `--check-internet` (with `--no-dns-compare`: only the two lookups, through your own resolver) |
 | Public resolvers (default `1.1.1.1`, `8.8.8.8`) | the **hostnames** you check | unless `--no-dns-compare` |
 | DoH servers | the hostnames you check | only with `--doh` / `doh_servers` |
 | Webhook receiver | event JSON (finding messages; the full report only with `include_report`) | only if a webhook is configured |
 
-`--no-dns-compare` disables **all** third-party lookups (UDP and DoH) for air-gapped or sensitive environments.
+`--no-dns-compare` disables **all** third-party lookups (UDP and DoH) and reference connections for air-gapped or sensitive environments.
+Single-label and `.local` names are never sent to public resolvers.
 
 ## 2. Trust boundaries and assets
 
@@ -54,6 +58,9 @@ dependencies** (Python standard library only), so there is no third-party code i
 | T16 | **Monitor dies silently** / alert fatigue | One bad cycle or notification never stops monitoring; graceful SIGTERM/SIGINT flushes pending alerts; flap damping (`--confirm`); `netdoctor_last_success_timestamp_seconds` lets you alert on a stalled monitor | `tests/test_watch.py::test_loop_survives_a_crashing_cycle`, `tests/test_notify.py::test_worker_survives_a_crashing_transport`, `tests/test_watch_cli.py::test_real_signals_shut_down_gracefully_and_flush_the_final_notification`, `tests/test_watch.py::test_single_blip_never_alerts` |
 | T17 | **Supply-chain compromise** | No runtime dependencies; CI actions pinned to commit SHAs; `bandit`, `pip-audit` and CodeQL gate CI; releases carry a Sigstore build-provenance attestation and published SHA-256 sums; PyPI publishing uses OIDC trusted publishing (no stored token) | CI workflows in `.github/workflows/` |
 | T18 | **Report disclosure to other local users** (reports list internal hostnames, addresses and findings) | Report files are created **owner-only (`0600`)** by default; wider access is a deliberate `--out-mode`; world-writable modes are refused; the file is created atomically with that mode (no later `chmod`, no process-wide umask change that could race with other threads) | `tests/test_settings.py::test_atomic_write_default_is_owner_only`, `tests/test_settings.py::test_world_writable_modes_are_refused` |
+| T19 | **Terminal escape injection** through a server's banner, header or certificate name | Control and bidirectional-override characters are replaced before anything is displayed or sent | `tests/test_protocols.py::test_a_hostile_banner_cannot_send_terminal_escape_codes` |
+| T20 | **Credential exposure by protocol checks** | Probes send only the opening exchange; no user name or password | `tests/test_protocols.py::test_no_probe_ever_sends_a_password` |
+| T21 | **Cookie values leaking into audit reports** | Only cookie names are recorded | `tests/test_audit.py::test_missing_headers_and_weak_cookies_are_graded_without_leaking_values` |
 
 ## 4. Known limitations and residual risk
 

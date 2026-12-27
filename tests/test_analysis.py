@@ -175,9 +175,9 @@ def test_tls_failures_by_kind():
         ("cert_expired", "TLS_CERT_EXPIRED", Status.FAILING),
         ("hostname_mismatch", "TLS_HOSTNAME_MISMATCH", Status.FAILING),
         ("self_signed", "TLS_SELF_SIGNED", Status.FAILING),
-        ("untrusted_issuer", "TLS_UNTRUSTED_ISSUER", Status.DEGRADED),
-        ("reset", "TLS_INTERFERENCE", Status.DEGRADED),
-        ("tls_error", "TLS_HANDSHAKE_FAILED", Status.DEGRADED),
+        ("untrusted_issuer", "TLS_UNTRUSTED_ISSUER", Status.FAILING),
+        ("reset", "TLS_INTERFERENCE", Status.FAILING),
+        ("tls_error", "TLS_HANDSHAKE_FAILED", Status.FAILING),
     ]:
         r = report(tls=TlsResult(False, error="e", error_kind=kind), http=HttpResult(False, error="e", error_kind=kind))
         assert code in codes(r) and r.status is status, kind

@@ -72,7 +72,7 @@ def test_cli_no_targets_is_usage_error(capsys):
     assert e.value.code == 2
 
 
-@pytest.mark.parametrize("arg", ["-oProxyCommand=x", "ftp://x.com", "a b"])
+@pytest.mark.parametrize("arg", ["-oProxyCommand=x", "gopher://x.com", "a b"])
 def test_cli_rejects_bad_targets_without_traffic(arg, capsys):
     assert cli.main(["--", arg]) == 2
     assert "error" in capsys.readouterr().err

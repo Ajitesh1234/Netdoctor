@@ -35,7 +35,7 @@ def test_ip_literals():
         "   ",
         "-oProxyCommand=x",
         "--help",
-        "ftp://example.com",
+        "gopher://example.com",
         "exa mple.com",
         "a..b",
         "example.com:99999",

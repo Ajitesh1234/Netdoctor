@@ -26,6 +26,9 @@ See [`examples/netdoctor.toml`](../examples/netdoctor.toml) for a complete annot
 | `doh_servers` | list of strings | *(unset)* | `--doh, --doh-server (repeatable)` | RFC 8484 DNS-over-HTTPS endpoints (`https://` URLs) for an encrypted cross-check. |
 | `ca_bundle` | string | *(unset)* | `--ca-bundle` | PEM file of trusted CAs used *instead of* the system store (corporate TLS inspection). Relative paths resolve against the config file. |
 | `max_redirects` | integer | `5` |  | Maximum HTTP redirects followed (0-20). |
+| `audit` | boolean | `false` | `--audit` | Also run the security audit: old TLS versions, HTTP security headers, cookie flags, DNSSEC, CAA, SPF and DMARC. |
+| `ports` | string | *(unset)* | `--ports` | TCP ports to check for being open: `common` or e.g. `22,80,8000-8010` (at most 1024). Only scan hosts you are allowed to test. |
+| `reference` | boolean | `true` | `--reference / --no-reference` | When a target has a problem, compare with well-known sites to tell your network from theirs. Also off with `dns_compare = false`. |
 
 ## `[thresholds]`
 
@@ -41,7 +44,7 @@ See [`examples/netdoctor.toml`](../examples/netdoctor.toml) for a complete annot
 
 | Key | Type | Default | CLI flag | Description |
 | --- | --- | --- | --- | --- |
-| `format` | one of `text`, `markdown`, `json`, `html`, `prometheus` | `text` | `-f / --format, --json` | Report format. Watch mode supports `text` and `json` (JSON Lines). |
+| `format` | one of `text`, `simple`, `markdown`, `json`, `html`, `prometheus` | `text` | `-f / --format, --json, -s` | Report format; `simple` is a short plain-language answer. Watch mode supports `text` and `json` (JSON Lines). |
 | `color` | one of `auto`, `always`, `never` | `auto` | `--color` | ANSI colour in text output (`NO_COLOR` is honoured). |
 | `ascii` | boolean | `false` | `--ascii` | ASCII symbols instead of Unicode. |
 | `file` | string | *(unset)* | `-o / --out` | Write the report here (atomically; appended in watch mode). Relative paths resolve against the config file. |

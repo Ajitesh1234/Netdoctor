@@ -11,6 +11,9 @@ workers = 4                   # targets diagnosed in parallel
 icmp = true
 traceroute = false
 dns_compare = true            # false = never contact third-party resolvers (air-gapped / privacy)
+reference = true              # compare with well-known sites when a target has a problem
+audit = false                 # true = also run the security audit
+# ports = "common"            # check open ports (only hosts you may test)
 resolvers = ["1.1.1.1", "8.8.8.8"]
 doh_servers = ["https://cloudflare-dns.com/dns-query"]   # encrypted DNS cross-check (needs dns_compare)
 # ca_bundle = "/etc/ssl/corp-ca.pem"                     # trust a corporate/private CA instead of the system store

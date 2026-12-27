@@ -23,6 +23,31 @@ def _iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
+def tls_result_from(
+    outcome: ssl.SSLSocket | BaseException, *, started: float | None = None, port: int = 443
+) -> TlsResult:
+    """Describe a finished handshake (the wrapped socket) or a failed one (the exception)."""
+    if isinstance(outcome, BaseException):
+        return TlsResult(False, port=port, error=short_error(outcome), error_kind=classify_exception(outcome))
+    cert = cast("dict[str, Any]", outcome.getpeercert() or {})
+    cipher = outcome.cipher()
+    not_after = ssl.cert_time_to_seconds(cert["notAfter"]) if "notAfter" in cert else None
+    not_before = ssl.cert_time_to_seconds(cert["notBefore"]) if "notBefore" in cert else None
+    return TlsResult(
+        True,
+        port=port,
+        handshake_ms=None if started is None else ms(time.perf_counter() - started),
+        version=outcome.version(),
+        cipher=cipher[0] if cipher else None,
+        subject=_flatten_name(cert.get("subject")),
+        issuer=_flatten_name(cert.get("issuer")),
+        not_before=_iso(not_before) if not_before else None,
+        not_after=_iso(not_after) if not_after else None,
+        days_to_expiry=round((not_after - time.time()) / 86400, 1) if not_after else None,
+        san=[v for k, v in cert.get("subjectAltName", ()) if k in ("DNS", "IP Address")],
+    )
+
+
 def check_tls(host: str, port: int, timeout: float, ca_bundle: str | None = None) -> TlsResult:
     ctx = ssl.create_default_context(cafile=ca_bundle)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -32,30 +57,6 @@ def check_tls(host: str, port: int, timeout: float, ca_bundle: str | None = None
             socket.create_connection((host, port), timeout=timeout) as sock,
             ctx.wrap_socket(sock, server_hostname=host) as tls,
         ):
-            handshake = ms(time.perf_counter() - start)
-            cert = cast("dict[str, Any]", tls.getpeercert() or {})
-            cipher = tls.cipher()
-            version = tls.version()
+            return tls_result_from(tls, started=start, port=port)
     except Exception as exc:  # noqa: BLE001
-        return TlsResult(
-            False,
-            port=port,
-            error=short_error(exc),
-            error_kind=classify_exception(exc),
-        )
-
-    not_after = ssl.cert_time_to_seconds(cert["notAfter"]) if "notAfter" in cert else None
-    not_before = ssl.cert_time_to_seconds(cert["notBefore"]) if "notBefore" in cert else None
-    return TlsResult(
-        True,
-        port=port,
-        handshake_ms=handshake,
-        version=version,
-        cipher=cipher[0] if cipher else None,
-        subject=_flatten_name(cert.get("subject")),
-        issuer=_flatten_name(cert.get("issuer")),
-        not_before=_iso(not_before) if not_before else None,
-        not_after=_iso(not_after) if not_after else None,
-        days_to_expiry=round((not_after - time.time()) / 86400, 1) if not_after else None,
-        san=[v for k, v in cert.get("subjectAltName", ()) if k in ("DNS", "IP Address")],
-    )
+        return tls_result_from(exc, port=port)

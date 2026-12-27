@@ -2,10 +2,10 @@
 
 # NetDoctor
 
-**Find out *why* a website is slow or unreachable, not just *that* it is.**
+**Find out what is wrong with a website, server or internet connection, and whose fault it is.**
 
-DNS · DNS-over-HTTPS · TCP · TLS · HTTP · ICMP · path: measured together, reduced to a root-cause diagnosis, and
-monitored over time, with Prometheus metrics, signed webhooks and an audit-friendly design.
+Websites and 33 other protocols · a plain-language verdict · security audit · port check · monitoring with Prometheus
+metrics and signed webhooks · a command line tool and a Python library with no dependencies.
 
 [![CI](https://github.com/Ajitesh1234/Netdoctor/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajitesh1234/Netdoctor/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Ajitesh1234/Netdoctor/actions/workflows/codeql.yml/badge.svg)](https://github.com/Ajitesh1234/Netdoctor/actions/workflows/codeql.yml)
@@ -23,6 +23,9 @@ monitored over time, with Prometheus metrics, signed webhooks and an audit-frien
 `ping` tells you a host answers. `curl` tells you a request failed. Neither tells you *which layer broke* or *whose fault it is*.
 NetDoctor runs the whole stack of checks concurrently and then reasons about them:
 
+- It names **one culprit** (your network, your DNS, the path, or the website), with a confidence level and the evidence.
+  When the evidence does not say, the answer is *unknown*, not a guess.
+
 - A **TCP timeout** explains the HTTP timeout, so you get one root cause instead of five symptoms.
 - An **expired certificate** explains the failed HTTPS request, so it is not reported twice.
 - A resolver that says "no such domain" while **1.1.1.1 and 8.8.8.8 disagree** is flagged as likely DNS blocking, which is different from a mistyped domain.
@@ -30,6 +33,56 @@ NetDoctor runs the whole stack of checks concurrently and then reasons about the
 
 It is honest about uncertainty: anything with an innocent explanation (CDN geo-DNS, bot protection, filtered ICMP) is worded as a
 possibility, never a verdict. See [Limitations](#limitations).
+
+## Just want an answer?
+
+```bash
+netdoctor                        # asks for a website, or press Enter to check your own internet
+netdoctor example.com --simple   # a few lines, no jargon
+netdoctor --check-internet       # Wi-Fi, DNS, login pages, clock, IPv4 and IPv6
+```
+
+```text
+localhost:1: Not working
+  Whose problem: The problem is with the website or server, not with you. (confidence: medium)
+  Why: Cannot open a TCP connection to localhost (port 1); the attempt was actively refused.
+  What to do: Nothing is listening there, or a firewall is rejecting connections.
+```
+
+## For network and security professionals
+
+```bash
+netdoctor ssh://server.example smtp://mail.example ntp://pool.ntp.org   # check the protocol, not just the port
+netdoctor example.com --audit                      # TLS versions, headers, cookies, DNSSEC, CAA, SPF, DMARC
+netdoctor server.example --ports common            # or --ports 22,80,8000-8010
+netdoctor example.com --audit --json               # everything, machine readable
+```
+
+**Only scan ports on machines you own or have permission to test.** A check never sends a user name or password.
+
+## Protocols
+
+Use `protocol://host[:port]`. `netdoctor --list-protocols` prints this list.
+
+| Area | Schemes |
+| --- | --- |
+| Web | `http` `https` `ws` `wss` `quic` (version negotiation only, not a full HTTP/3 request) |
+| Mail | `smtp` `submission` `smtps` `imap` `imaps` `pop3` `pop3s` |
+| Files and remote access | `ssh` `ftp` `ftps` `rdp` `smb` |
+| Data and messaging | `redis` `rediss` `memcached` `mysql` `postgres` `mongodb` `mqtt` `mqtts` `amqp` `ldap` `ldaps` `xmpp` `sip` |
+| Infrastructure | `dns` `ntp` `stun` `tls` `tcp` |
+
+`scripts/verify_real_servers.py` runs the checks against real server software on one machine, and also points each check at
+every *other* server to make sure it never says "working" for the wrong one. `mongodb` and `ftps` have **not** been run
+against real server software; `mongodb` is tested against an imitation. `tls` and `tcp` are generic checks.
+
+## Accuracy
+
+`python scripts/scorecard.py` breaks servers on purpose (and feeds in measurements for faults that need control of a
+network, such as packet loss or a blocking resolver), then compares the culprit NetDoctor names with the known answer. It
+includes healthy situations, to catch false alarms. A test fails if any scenario is judged wrongly.
+
+This shows that those scenarios are handled. It is **not** a measured accuracy rate for the real internet.
 
 ## Features
 
@@ -40,6 +93,9 @@ possibility, never a verdict. See [Limitations](#limitations).
 | **TLS** | Full verification, TLS ≥ 1.2, certificate expiry, classified failures, handshake-reset (possible SNI filtering) detection. `--ca-bundle` for corporate CAs. |
 | **HTTP(S)** | Per-hop timing, redirect following, HTTPS→HTTP fallback detection, meaningful 403/429/451/5xx diagnosis. |
 | **ICMP / path** | Parsed `ping` (Linux, macOS, BSD, Windows) and optional `traceroute`. |
+| **Verdict** | One culprit with confidence and evidence. When a target has a problem, two well-known sites are tried to see whether it is just that target. |
+| **Other services** | Speaks the protocol (SSH, mail, databases, time, ...) instead of only opening the port. |
+| **Security audit** | `--audit`: old TLS versions, security headers, cookie flags, DNSSEC, CAA, SPF, DMARC. `--ports`: what is open. Anything that could not be tested is *unknown*, never pass or fail. |
 | **Over time** | `--watch`: change detection, recovery timing, **flap damping**, heartbeat, availability summary, graceful shutdown. |
 | **Alerting** | **Signed webhooks** (generic JSON or Slack-compatible) with SSRF protection, retries and a non-blocking queue. |
 | **Metrics** | **Prometheus** `/metrics` endpoint (loopback by default, optional bearer token) or textfile-collector output. |
@@ -150,7 +206,8 @@ bank.example  ✖ FAILING  (0.6s)
         -> Plain port-53 DNS may be tampered with or intercepted on your network. CDNs and geo-aware DNS can cause this too, so confirm from a different network.
 ```
 
-*(Illustrative sessions rendered by NetDoctor's own report engine from representative check data.)*
+*(Illustrative sessions rendered by NetDoctor 1.2.0's report engine from representative check data. Current reports also
+show a verdict line.)*
 
 ## Watch mode: catch the problems that come and go
 
@@ -283,12 +340,16 @@ Every finding has a stable `code` you can match on in automation (a test keeps t
 
 | Severity | Codes |
 | --- | --- |
-| **critical** | `DNS_NXDOMAIN` `DNS_BLOCKED_LOCALLY` `DNS_UNAVAILABLE` `DNS_FAILED` `TCP_UNREACHABLE` `TCP_HEAVY_LOSS` `TLS_CERT_EXPIRED` `TLS_CERT_NOT_YET_VALID` `TLS_HOSTNAME_MISMATCH` `TLS_SELF_SIGNED` `TLS_CERT_INVALID` `HTTP_SERVER_ERROR` `HTTP_LEGAL_BLOCK` |
-| **warning** | `DNS_SINKHOLE` `DNS_TAMPERING_SUSPECTED` `DNS_SLOW` `TCP_PACKET_LOSS` `TCP_443_UNREACHABLE` `IP_FAMILY_BROKEN` `HIGH_LATENCY` `HIGH_JITTER` `TLS_EXPIRING_SOON` `TLS_UNTRUSTED_ISSUER` `TLS_INTERFERENCE` `TLS_HANDSHAKE_FAILED` `HTTPS_UNAVAILABLE` `HTTP_FORBIDDEN` `HTTP_NOT_FOUND` `HTTP_RATE_LIMITED` `HTTP_CLIENT_ERROR` `HTTP_FAILED` `SLOW_RESPONSE` `ICMP_PACKET_LOSS` |
-| **info** | `DNS_MISMATCH` `DNS_PRIVATE` `TCP_PORT_CLOSED` `HTTP_AUTH_REQUIRED` `HTTP_REDIRECTED` `HTTP_REDIRECT_UNFOLLOWED` `ICMP_BLOCKED` |
+| **critical** | `DNS_NXDOMAIN` `DNS_BLOCKED_LOCALLY` `DNS_UNAVAILABLE` `DNS_FAILED` `TCP_UNREACHABLE` `TCP_HEAVY_LOSS` `TLS_CERT_EXPIRED` `TLS_CERT_NOT_YET_VALID` `TLS_HOSTNAME_MISMATCH` `TLS_SELF_SIGNED` `TLS_CERT_INVALID` `HTTP_SERVER_ERROR` `HTTP_LEGAL_BLOCK` `SERVICE_REFUSED` `SERVICE_WRONG_PROTOCOL` `SERVICE_ERROR` `SERVICE_NO_RESPONSE` `TLS_UNTRUSTED_ISSUER` `TLS_INTERFERENCE` `TLS_HANDSHAKE_FAILED` `HTTP_FAILED` `SERVICE_NO_REPLY` |
+| **warning** | `DNS_SINKHOLE` `DNS_TAMPERING_SUSPECTED` `DNS_SLOW` `TCP_PACKET_LOSS` `TCP_443_UNREACHABLE` `IP_FAMILY_BROKEN` `HIGH_LATENCY` `HIGH_JITTER` `TLS_EXPIRING_SOON` `HTTPS_UNAVAILABLE` `HTTP_FORBIDDEN` `HTTP_NOT_FOUND` `HTTP_RATE_LIMITED` `HTTP_CLIENT_ERROR` `SLOW_RESPONSE` `ICMP_PACKET_LOSS` `SOME_ADDRESSES_DOWN` `HTTP_INSECURE_REDIRECT` `CLOCK_SKEW` |
+| **info** | `DNS_MISMATCH` `DNS_PRIVATE` `TCP_PORT_CLOSED` `HTTP_AUTH_REQUIRED` `HTTP_REDIRECTED` `HTTP_REDIRECT_UNFOLLOWED` `ICMP_BLOCKED` `LOCAL_NO_IPV6` `SERVICE_NO_ENCRYPTION` |
 | **ok** | `ALL_CLEAR` |
 
-Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter > 30 ms, time-to-first-byte > 1.5 s, DNS > 500 ms, certificate expiry ≤ 14 days.
+Some codes change severity with the situation. `TLS_INTERFERENCE` and `TLS_HANDSHAKE_FAILED` are warnings if the
+page still loads over plain HTTP. Certificate problems on optional STARTTLS are warnings. `LOCAL_NO_IPV6` is critical
+for an IPv6-only site, and `SERVICE_NO_ENCRYPTION` is a warning where encryption is expected.
+
+Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter > 30 ms, time-to-first-byte > 1.5 s, DNS > 500 ms, certificate expiry ≤ 14 days, or the last quarter of the life of a short-lived certificate.
 
 ## JSON output
 
@@ -296,7 +357,7 @@ Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter
 
 ```json
 {
-  "tool_version": "1.2.0",
+  "tool_version": "1.3.0",
   "generated_at": "2026-10-22T09:30:00Z",
   "reports": [
     {
@@ -356,19 +417,30 @@ Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter
 ## Use as a library
 
 ```python
-from netdoctor import Config, Watcher, diagnose, run
+import netdoctor
 
-report = diagnose(
-    "https://example.com", Config(timeout=3, samples=3, icmp=False, doh_servers=("https://dns.google/dns-query",))
-)
-print(report.status.value, "-", report.summary)
+report = netdoctor.diagnose("https://example.com")
+print(report.ok, report.explain())  # plain language
+print(report.verdict.culprit.value, report.verdict.confidence)
 for f in report.findings:
     print(f.severity.name, f.code, f.message)
+
+netdoctor.diagnose("smtp://mail.example.com", timeout=3, samples=3)  # any Config field as a keyword
+netdoctor.audit("example.com").audit  # security audit results
+netdoctor.check_internet().explain()  # this computer's connection
+netdoctor.scan_ports("server.example", "22,80,443")  # only hosts you may test
+[p.name for p in netdoctor.list_protocols()]
+await netdoctor.diagnose_async("example.com")  # inside asyncio
+```
+
+For many targets and continuous monitoring:
+
+```python
+from netdoctor import Config, Watcher, run
 
 session = run(["example.com", "github.com"], Config(workers=8))  # concurrent, input order preserved
 print(session.worst_status, session.run_id)
 
-# continuous monitoring with your own handler (ticketing, chat, metrics, ...)
 watcher = Watcher(["example.com"], Config(), interval=30, confirm=2)
 watcher.loop(lambda ev: print(ev.event, ev.target, ev.status.value, ev.summary), max_runs=10)
 print(watcher.summary())
@@ -379,8 +451,13 @@ input, before any traffic is sent.
 
 ## Security, privacy and assurance
 
-- **No telemetry.** NetDoctor talks only to the targets you name, to public resolvers (disable with `--no-dns-compare`; this also disables DoH), and to a
-  webhook you configure. Bodies are never downloaded; the `User-Agent` is `netdoctor/<version>`.
+- **No telemetry.** NetDoctor talks to the targets you name and to a webhook you configure. It also contacts these third parties:
+  - public resolvers `1.1.1.1` and `8.8.8.8`, with the names you check (and with `--audit`, to read DNS records);
+  - a TCP connection to the same two addresses, **only when a target has a problem**, to compare (`--no-reference` turns this off);
+  - with `--check-internet`: those two addresses, `example.com`, `cloudflare.com`, `connectivitycheck.gstatic.com` and `pool.ntp.org`.
+- `--no-dns-compare` turns **all** direct third-party contact off, DoH included (`--check-internet` then only asks your own
+  DNS server about `example.com` and `cloudflare.com`). Single-word and `.local` names are never sent to public resolvers.
+- Page bodies are never downloaded; the `User-Agent` of the web check is `netdoctor/<version>`.
 - **Threat model** with a control-to-test traceability table, known limitations and explicit non-claims: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 - **Verify releases:** SHA-256 sums plus a Sigstore build-provenance attestation (`gh attestation verify`). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 - **Report vulnerabilities privately:** [SECURITY.md](SECURITY.md).
@@ -397,6 +474,9 @@ NetDoctor produces *evidence-based hints*, not proof.
 - **Latency is measured as TCP handshake time** (needs no privileges, passes firewalls that drop ICMP). ICMP is a secondary cross-check.
 - **Windows `ping` output** is parsed for English locales only; jitter is not reported there. Other locales degrade gracefully.
 - **A network that lies consistently on every channel** (system DNS, UDP, DoH and TCP) cannot be detected from inside it; compare from an independent network.
+- **The verdict is a judgement from evidence**, made from one machine at one moment. Treat `low` confidence as a hint.
+- **The audit is a checklist, not a penetration test** or a vulnerability scanner.
+- **Not every protocol is covered.** A check shows the service answers correctly, not that logging in or using it works.
 - A single run is one sample in time; use `--samples 20`, or `--watch` for intermittent problems.
 - Full list: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md#4-known-limitations-and-residual-risk).
 
@@ -416,15 +496,20 @@ The test suite needs **no internet**: it starts local HTTP, TLS (with generated 
 src/netdoctor/
 ├── cli.py         argument parsing, wiring, exit codes, signal handling
 ├── settings.py    defaults < config file < flags; strict validation; secrets
+├── api.py         the simple Python functions
 ├── runner.py      concurrency & fault isolation
 ├── analysis.py    root-cause diagnosis (the "brain")
+├── verdict.py     whose fault it is
+├── protocols/     one small probe per protocol
+├── security.py    security audit and port check       records.py  DNS record lookups
+├── local.py       this computer's own connection      netenv.py   what this machine can reach
 ├── watch.py       continuous monitoring: change detection, flap damping, events
 ├── notify.py      signed, SSRF-safe, non-blocking webhooks
 ├── metrics.py     Prometheus exposition + hardened /metrics server
 ├── report.py      text / Markdown / JSON renderers      htmlreport.py  accessible HTML
 ├── models.py      typed result dataclasses              target.py      strict target parsing
 ├── config.py      check tunables & thresholds           fsutil.py / logsetup.py
-└── checks/        dns · tcp · tls · http · icmp · traceroute (+ util)
+└── checks/        dns · tcp · tls · http · icmp · traceroute · verify (+ util)
 docs/              threat model, deployment, generated CLI / config / metrics references
 examples/          annotated config, systemd unit, Kubernetes manifest, Prometheus alerts
 ```
@@ -435,7 +520,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a check or a finding.
 
 - Independent security review / penetration test (community help welcome)
 - Reproducible-build verification and an SBOM attached to releases
-- Localised Windows `ping` parsing; QUIC/HTTP-3 probing
+- Localised Windows `ping` parsing; a full HTTP/3 request
+- More protocols
 - Optional OpenMetrics exemplars and a ready-made Grafana dashboard
 
 ## License

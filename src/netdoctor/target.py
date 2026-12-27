@@ -12,9 +12,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from . import protocols
+
 MAX_TARGETS = 500
 
 _LABEL = re.compile(r"^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$")
+
+
+_PRIVATE_SUFFIXES = (".localhost", ".localdomain", ".local", ".internal", ".lan", ".home.arpa")
+
+
+def is_local_name(host: str) -> bool:
+    """Names that only mean something on this network; public resolvers must not be asked about them."""
+    return "." not in host or host.endswith(_PRIVATE_SUFFIXES)
 
 
 class TargetError(ValueError):
@@ -29,9 +39,14 @@ class Target:
     port: int | None
     path: str
     is_ip: bool
+    service: str | None = None
+    """Protocol to check (``ssh``, ``smtp`` ...); ``None`` means the web checks."""
 
     @property
     def tcp_ports(self) -> list[int]:
+        if self.service:
+            proto = protocols.get(self.service)
+            return [] if proto.udp else [self.port or proto.port]
         if self.port is not None:
             return [self.port]
         if self.scheme == "http":
@@ -43,7 +58,7 @@ class Target:
     @property
     def tls_port(self) -> int | None:
         """Port to run a TLS handshake against, or ``None`` for plain HTTP targets."""
-        if self.scheme == "http":
+        if self.scheme == "http" or self.service:
             return None
         return self.port or 443
 
@@ -76,8 +91,9 @@ def parse_target(raw: str) -> Target:
     scheme: str | None = None
     if "://" in text:
         scheme = text.split("://", 1)[0].lower()
-        if scheme not in ("http", "https"):
-            raise TargetError(f"unsupported scheme {scheme!r} (use http or https)")
+        if scheme not in ("http", "https") and not protocols.known(scheme):
+            names = ", ".join(sorted(p.name for p in protocols.all_protocols()))
+            raise TargetError(f"unsupported scheme {scheme!r} (use http, https or one of: {names})")
         parts = urlsplit(text)
     else:
         parts = urlsplit("//" + text)
@@ -108,7 +124,14 @@ def parse_target(raw: str) -> Target:
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
-    return Target(raw=text, host=host, scheme=scheme, port=port, path=path, is_ip=is_ip)
+    service: str | None = None
+    if scheme is not None and scheme not in ("http", "https"):
+        service, scheme = scheme, None
+        if service == "tcp" and port is None:
+            raise TargetError(f"tcp:// needs a port, e.g. tcp://{host}:8080")
+    elif scheme is None and port is not None:
+        service = protocols.protocol_for_port(port)
+    return Target(raw=text, host=host, scheme=scheme, port=port, path=path, is_ip=is_ip, service=service)
 
 
 def parse_targets(raw: Iterable[str]) -> list[Target]:

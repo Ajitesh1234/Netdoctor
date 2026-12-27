@@ -45,6 +45,8 @@ class DnsResult:
     error: str | None = None
     error_kind: str | None = None
     public: list[ResolverAnswer] = field(default_factory=list)
+    verified: dict[str, str] = field(default_factory=dict)
+    """Address -> ``valid`` / ``invalid`` / ``unreachable`` TLS identity; filled when resolvers disagree."""
 
 
 @dataclass
@@ -61,6 +63,8 @@ class TcpResult:
     jitter_ms: float | None = None
     error: str | None = None
     error_kind: str | None = None
+    retransmits: int = 0
+    """Handshakes that only succeeded after the SYN was resent (packet loss hidden by the OS)."""
 
     @property
     def ok(self) -> bool:
@@ -142,6 +146,95 @@ class Finding:
     code: str
     message: str
     hint: str | None = None
+    confidence: str = "high"
+    """``high``, ``medium`` or ``low``: how strongly the evidence supports this finding."""
+
+
+@dataclass
+class ServiceResult:
+    """A protocol-level check (SSH, mail, database, NTP ...)."""
+
+    protocol: str
+    ok: bool
+    address: str
+    port: int
+    transport: str = "tcp"
+    connect_ms: float | None = None
+    response_ms: float | None = None
+    banner: str | None = None
+    details: dict[str, str] = field(default_factory=dict)
+    encrypted: bool | None = None
+    tls: TlsResult | None = None
+    error: str | None = None
+    error_kind: str | None = None
+
+
+@dataclass
+class AuditItem:
+    """One graded security or connection check."""
+
+    id: str
+    area: str
+    grade: str
+    """``pass``, ``warn``, ``fail``, ``info`` or ``unknown`` (could not be tested)."""
+    title: str
+    detail: str = ""
+    fix: str = ""
+
+
+@dataclass
+class PortResult:
+    port: int
+    state: str
+    """``open``, ``closed`` or ``filtered``."""
+    service: str = ""
+
+
+class Culprit(str, enum.Enum):
+    NONE = "none"
+    YOUR_NETWORK = "your_network"
+    YOUR_DNS = "your_dns"
+    PATH = "path"
+    WEBSITE = "website"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class Verdict:
+    """Whose problem it is, how sure we are, and why."""
+
+    culprit: Culprit
+    confidence: str
+    headline: str
+    advice: str
+    evidence: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ReferenceResult:
+    """A well-known endpoint measured for comparison when the target has a problem."""
+
+    endpoint: str
+    ok: bool
+    avg_ms: float | None = None
+    loss_pct: float = 0.0
+
+
+@dataclass
+class ConnectionReport:
+    """Result of checking this computer's own connection."""
+
+    items: list[AuditItem]
+    verdict: Verdict
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict.culprit is Culprit.NONE
+
+    def explain(self) -> str:
+        from .report import explain_connection
+
+        return explain_connection(self)
 
 
 @dataclass
@@ -158,6 +251,26 @@ class TargetReport:
     status: Status = Status.HEALTHY
     summary: str = ""
     duration_ms: float = 0.0
+    local_ipv4: bool | None = None
+    local_ipv6: bool | None = None
+    """Whether *this machine* has a route for each IP family (``None`` if not checked)."""
+    reference: list[ReferenceResult] = field(default_factory=list)
+    service: ServiceResult | None = None
+    verdict: Verdict | None = None
+    audit: list[AuditItem] = field(default_factory=list)
+    ports: list[PortResult] = field(default_factory=list)
+    ports_address: str | None = None
+    """The address the port check scanned."""
+
+    @property
+    def ok(self) -> bool:
+        return self.status is Status.HEALTHY
+
+    def explain(self) -> str:
+        """A short plain-language answer, suitable for showing to anyone."""
+        from .report import explain_report
+
+        return explain_report(self)
 
 
 @dataclass

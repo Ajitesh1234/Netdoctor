@@ -12,7 +12,7 @@ from .. import __version__
 from ..config import Config
 from ..models import HttpHop, HttpResult
 from ..target import Target
-from .util import CERT_ERROR_KINDS, classify_exception, ms, short_error
+from .util import CERT_ERROR_KINDS, classify_exception, deadline, ms, short_error
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +45,9 @@ def _request(
         conn.connect()
         connect_ms = ms(time.perf_counter() - t0)
         t1 = time.perf_counter()
-        conn.request("GET", path, headers=_HEADERS)
-        resp = conn.getresponse()  # headers only; the body is never downloaded
+        with deadline(conn.sock, timeout * 2):
+            conn.request("GET", path, headers=_HEADERS)
+            resp = conn.getresponse()  # headers only; the body is never downloaded
         ttfb_ms = ms(time.perf_counter() - t1)
         location = resp.getheader("Location")
         hop = HttpHop(
@@ -78,10 +79,15 @@ def fetch(scheme: str, host: str, port: int, path: str, cfg: Config) -> HttpResu
         try:
             hop, location = _request(*cur, cfg.timeout, cfg.ca_bundle)
         except Exception as exc:  # noqa: BLE001
-            return _fail(hops, started, short_error(exc), classify_exception(exc), cur[0])
+            failed = _fail(hops, started, short_error(exc), classify_exception(exc), cur[0])
+            failed.final_url = url
+            return failed
         hops.append(hop)
         if hop.status in _REDIRECTS and location:
-            nxt = urlsplit(urljoin(url, location))
+            try:
+                nxt = urlsplit(urljoin(url, location))
+            except ValueError:
+                return _fail(hops, started, f"unreadable redirect to {location!r}", "bad_redirect", cur[0])
             if nxt.scheme not in ("http", "https") or not nxt.hostname:
                 return _fail(hops, started, f"unsupported redirect to {location!r}", "bad_redirect", cur[0])
             try:
@@ -103,7 +109,7 @@ def fetch(scheme: str, host: str, port: int, path: str, cfg: Config) -> HttpResu
         status=last.status,
         reason=last.reason,
         connect_ms=first.connect_ms,
-        ttfb_ms=first.ttfb_ms,
+        ttfb_ms=last.ttfb_ms,
         total_ms=ms(time.perf_counter() - started),
         hops=hops,
     )

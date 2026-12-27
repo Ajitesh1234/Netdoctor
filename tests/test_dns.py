@@ -263,12 +263,19 @@ def test_doh_connection_refused(closed_port):
     assert not r.ok and r.error_kind == "refused"
 
 
-def test_check_dns_includes_doh_and_respects_no_compare(doh_server):
+def test_check_dns_includes_doh_and_respects_no_compare(doh_server, monkeypatch):
     _state, url, ca = doh_server
+    real = dns.socket.getaddrinfo
+
+    def resolve(host, *args, **kwargs):  # a public-looking name that resolves offline
+        return real("127.0.0.1" if host == "site.example.com" else host, *args, **kwargs)
+
+    monkeypatch.setattr(dns.socket, "getaddrinfo", resolve)
+    target = parse_target("site.example.com")
     cfg = Config(resolvers=(), doh_servers=(url,), ca_bundle=ca, timeout=3.0)
-    r = dns.check_dns(parse_target("localhost"), cfg)
+    r = dns.check_dns(target, cfg)
     assert r.ok and [a.transport for a in r.public] == ["doh"] and r.public[0].ok
-    off = dns.check_dns(parse_target("localhost"), Config(resolvers=(), doh_servers=(url,), dns_compare=False))
+    off = dns.check_dns(target, Config(resolvers=(), doh_servers=(url,), dns_compare=False))
     assert off.public == []  # --no-dns-compare also disables DoH (no third-party lookups)
 
 

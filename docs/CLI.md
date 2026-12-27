@@ -6,7 +6,7 @@
 netdoctor [TARGET ...] [options]
 ```
 
-`TARGET` is `host`, `host:port`, an IP literal, or an `http(s)://` URL. At most 500 targets per run.
+`TARGET` is `host`, `host:port`, an IP literal, an `http(s)://` URL, or `protocol://host[:port]` (see `--list-protocols`). At most 500 targets per run.
 Without a scheme NetDoctor tries HTTPS first and reports whether it had to fall back to HTTP.
 Any option below can also be set in a [config file](CONFIGURATION.md); flags win over the file.
 
@@ -16,10 +16,16 @@ Any option below can also be set in a [config file](CONFIGURATION.md); flags win
 
 | Option | Argument | Description |
 | --- | --- | --- |
+| `-s`, `--simple` |  | short plain-language answer |
+| `--check-internet` |  | check this computer's own internet connection |
+| `--list-protocols` |  | list the protocols that can be checked and exit |
+| `--audit` |  | security audit: TLS versions, HTTP headers, DNSSEC, CAA, SPF, DMARC |
+| `--ports` | `LIST` | check open TCP ports: 'common' or e.g. 22,80,8000-8010 (only hosts you may test) |
+| `--reference`, `--no-reference` |  | compare with well-known sites when a target has a problem (default: on) |
 | `--sites` | `TARGET` | alias for positional targets |
 | `--config` | `FILE` | TOML config file (unknown keys are an error) |
 | `--print-config` |  | print the effective settings (secrets redacted) and exit |
-| `-f`, `--format` | `text` \| `markdown` \| `json` \| `html` \| `prometheus` | output format (default: text) |
+| `-f`, `--format` | `text` \| `simple` \| `markdown` \| `json` \| `html` \| `prometheus` | output format (default: text) |
 | `--json` |  | shortcut for --format json |
 | `-o`, `--out` | `FILE` | write the report to FILE (atomically, UTF-8) instead of stdout |
 | `--out-mode` | `MODE` | permissions for new report files as octal, e.g. 640 (default: 600 = owner only) |

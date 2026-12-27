@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import __version__
-from .models import SessionReport, Severity, Status, TargetReport
+from .models import SessionReport, Severity, Status, TargetReport, TcpResult
 
 log = logging.getLogger(__name__)
 
@@ -106,18 +106,30 @@ def _add_target(reg: _Registry, rep: TargetReport) -> None:
                 rep.dns.latency_ms / 1000,
                 target=t,
             )
+    # one series per port and family: several addresses are combined, and families this machine
+    # cannot route are left out so they never trigger an alert about the site
+    groups: dict[tuple[int, str], list[TcpResult]] = {}
     for tc in rep.tcp:
-        lab = {"target": t, "port": str(tc.port), "family": tc.family}
-        reg.add("netdoctor_tcp_ok", "gauge", "1 if at least one TCP handshake succeeded.", float(tc.ok), **lab)
-        reg.add("netdoctor_tcp_loss_ratio", "gauge", "Share of failed TCP handshakes (0..1).", tc.loss_pct / 100, **lab)
-        if tc.avg_ms is not None:
-            reg.add("netdoctor_tcp_connect_seconds", "gauge", "Average TCP handshake time.", tc.avg_ms / 1000, **lab)
-        if tc.jitter_ms is not None:
+        unroutable = not tc.ok and (tc.family, False) in (("ipv4", rep.local_ipv4), ("ipv6", rep.local_ipv6))
+        if not unroutable:
+            groups.setdefault((tc.port, tc.family), []).append(tc)
+    for (port, family), results in groups.items():
+        lab = {"target": t, "port": str(port), "family": family}
+        ok = float(any(r.ok for r in results))
+        loss = sum(r.loss_pct for r in results) / len(results) / 100
+        reg.add("netdoctor_tcp_ok", "gauge", "1 if at least one TCP handshake succeeded.", ok, **lab)
+        reg.add("netdoctor_tcp_loss_ratio", "gauge", "Share of failed TCP handshakes (0..1).", loss, **lab)
+        avgs = [r.avg_ms for r in results if r.avg_ms is not None]
+        if avgs:
+            value = sum(avgs) / len(avgs) / 1000
+            reg.add("netdoctor_tcp_connect_seconds", "gauge", "Average TCP handshake time.", value, **lab)
+        jitters = [r.jitter_ms for r in results if r.jitter_ms is not None]
+        if jitters:
             reg.add(
                 "netdoctor_tcp_jitter_seconds",
                 "gauge",
                 "Mean absolute difference of consecutive handshake times.",
-                tc.jitter_ms / 1000,
+                sum(jitters) / len(jitters) / 1000,
                 **lab,
             )
     if rep.tls:

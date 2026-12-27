@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 
-from .models import Finding, SessionReport, Severity, Status, TargetReport, to_plain
+from .models import (
+    AuditItem,
+    ConnectionReport,
+    Culprit,
+    Finding,
+    SessionReport,
+    Severity,
+    Status,
+    TargetReport,
+    to_plain,
+)
 
 _ICONS = {Severity.OK: "✔", Severity.INFO: "ℹ", Severity.WARNING: "⚠", Severity.CRITICAL: "✖"}
 _ASCII = {Severity.OK: "[ OK ]", Severity.INFO: "[INFO]", Severity.WARNING: "[WARN]", Severity.CRITICAL: "[FAIL]"}
@@ -14,6 +25,72 @@ _STATUS_SEV = {Status.HEALTHY: Severity.OK, Status.DEGRADED: Severity.WARNING, S
 
 def render_json(session: SessionReport) -> str:
     return json.dumps(to_plain(session), indent=2, ensure_ascii=False)
+
+
+GRADE_SEVERITY = {
+    "pass": Severity.OK,
+    "info": Severity.INFO,
+    "unknown": Severity.INFO,
+    "warn": Severity.WARNING,
+    "fail": Severity.CRITICAL,
+}
+_PLAIN_STATUS = {Status.HEALTHY: "Working", Status.DEGRADED: "Working, with problems", Status.FAILING: "Not working"}
+
+
+def audit_text(item: AuditItem) -> str:
+    untold = item.grade == "unknown" and not any(w in item.title for w in ("not tested", "not graded", "not be"))
+    text = item.title + (" (not tested)" if untold else "")
+    if item.detail:
+        text += f": {item.detail}"
+    return text + (f"  -> {item.fix}" if item.fix and item.grade in ("warn", "fail") else "")
+
+
+def ports_text(rep: TargetReport) -> str:
+    opened = ", ".join(f"{p.port} {p.service}".strip() for p in rep.ports if p.state == "open") or "none"
+    others = [(n, sum(p.state == n for p in rep.ports)) for n in ("closed", "filtered")]
+    where = f"on {rep.ports_address}, " if rep.ports_address else ""
+    return f"{where}open: {opened}" + "".join(f"; {count} {name}" for name, count in others if count)
+
+
+def verdict_text(rep: TargetReport) -> str | None:
+    v = rep.verdict
+    if v is None or v.culprit is Culprit.NONE:
+        return None
+    return f"{v.headline} (confidence: {v.confidence})"
+
+
+def explain_report(rep: TargetReport) -> str:
+    """Plain language for people who do not want the technical detail."""
+    out = [f"{rep.target}: {_PLAIN_STATUS[rep.status]}"]
+    problem = next((f for f in rep.findings if f.severity >= Severity.WARNING), None)
+    if rep.verdict and rep.verdict.culprit is not Culprit.NONE:
+        out.append(f"  Whose problem: {verdict_text(rep)}")
+        if problem:
+            out.append(f"  Why: {problem.message}")
+        out.append(f"  What to do: {rep.verdict.advice}")
+    else:
+        out.append("  Everything checked is fine.")
+    failed = sum(i.grade == "fail" for i in rep.audit)
+    warned = sum(i.grade == "warn" for i in rep.audit)
+    if failed or warned:
+        out.append(f"  Security: {failed} problem(s), {warned} warning(s). Run without --simple to see them.")
+    return "\n".join(out)
+
+
+def explain_connection(result: ConnectionReport) -> str:
+    out = [result.verdict.headline]
+    if result.verdict.advice and result.verdict.advice != "Nothing to do.":
+        out.append(f"  What to do: {result.verdict.advice}")
+    return "\n".join(out)
+
+
+def render_connection(result: ConnectionReport, *, ascii_only: bool = False, color: bool = False) -> str:
+    icons = _ASCII if ascii_only else _ICONS
+    out = [explain_connection(result), ""]
+    for item in result.items:
+        sev = GRADE_SEVERITY[item.grade]
+        out.append(f"  {_paint(icons[sev], sev, color)} {audit_text(item)}")
+    return "\n".join(out) + "\n"
 
 
 # ------------------------------------------------------------------ check summaries
@@ -40,17 +117,33 @@ def check_lines(rep: TargetReport) -> list[tuple[Severity, str, str]]:
             rows.append((Severity.CRITICAL, "DNS", f"{d.error_kind}: {d.error}"))
     for tc in rep.tcp:
         label = f"TCP {tc.port}/{tc.family[-2:]}"
+        no_route = tc.family == "ipv6" and rep.local_ipv6 is False
+        resent = f", {tc.retransmits} resent" if tc.retransmits else ""
         if tc.ok:
-            sev = Severity.WARNING if tc.loss_pct > 0 else Severity.OK
+            sev = Severity.WARNING if tc.loss_pct > 0 or tc.retransmits else Severity.OK
             rows.append(
                 (
                     sev,
                     label,
-                    f"{tc.address} avg {_fmt(tc.avg_ms)}, jitter {_fmt(tc.jitter_ms)}, loss {tc.loss_pct:g}% ({tc.successes}/{tc.attempts})",
+                    f"{tc.address} avg {_fmt(tc.avg_ms)}, jitter {_fmt(tc.jitter_ms)}, loss {tc.loss_pct:g}% ({tc.successes}/{tc.attempts}){resent}",
                 )
             )
+        elif no_route:
+            rows.append((Severity.INFO, label, f"{tc.address} not testable: your network has no IPv6"))
         else:
             rows.append((Severity.CRITICAL, label, f"{tc.address} {tc.error_kind}: {tc.error}"))
+    if rep.service:
+        sv = rep.service
+        label = sv.protocol.upper()[:11]
+        if sv.ok:
+            extra = sv.banner or ", ".join(f"{k} {v}" for k, v in sv.details.items())
+            secure = ", encrypted" if sv.encrypted else ""
+            rows.append(
+                (Severity.OK, label, f"responded in {_fmt(sv.response_ms)}{secure}{'; ' if extra else ''}{extra[:80]}")
+            )
+        else:
+            sev = Severity.INFO if tcp_dead else Severity.CRITICAL
+            rows.append((sev, label, f"{sv.error_kind}: {sv.error}"))
     if rep.tls:
         tl = rep.tls
         if tl.ok:
@@ -112,6 +205,8 @@ def render_text(session: SessionReport, *, ascii_only: bool = False, color: bool
         badge = _paint(f"{icons[sev]} {rep.status.value.upper()}", sev, color)
         out.append(f"{rep.target}  {badge}  ({rep.duration_ms / 1000:.1f}s)")
         out.append(f"  {rep.summary}")
+        if verdict_text(rep):
+            out.append(f"  Verdict: {verdict_text(rep)}")
         out.append("")
         for csev, label, detail in check_lines(rep):
             out.append(f"  {_paint(icons[csev], csev, color)} {label:<11} {detail}")
@@ -121,6 +216,13 @@ def render_text(session: SessionReport, *, ascii_only: bool = False, color: bool
             out.append(f"    {_paint(icons[f.severity], f.severity, color)} {f.message}")
             if f.hint:
                 out.append(f"        -> {f.hint}")
+        if rep.ports:
+            out += ["", f"  Ports: {ports_text(rep)}"]
+        if rep.audit:
+            out += ["", "  Security audit:"]
+            for item in rep.audit:
+                sev = GRADE_SEVERITY[item.grade]
+                out.append(f"    {_paint(icons[sev], sev, color)} {audit_text(item)}")
         if rep.traceroute and rep.traceroute.ok:
             out += ["", "  Traceroute:"] + [f"    {h}" for h in rep.traceroute.hops]
         out.append("")
@@ -128,26 +230,40 @@ def render_text(session: SessionReport, *, ascii_only: bool = False, color: bool
 
 
 # ------------------------------------------------------------------ markdown
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]|])")
+
+
 def _md_escape(s: str) -> str:
-    return s.replace("|", "\\|").replace("\n", " ")
+    """Text from a server or the command line must not turn into links, images, HTML or table cells."""
+    s = _MD_SPECIAL.sub(r"\\\1", s.replace("\n", " "))
+    return s.replace("<", "&lt;").replace(">", "&gt;")
 
 
 def render_markdown(session: SessionReport) -> str:
     out = ["# NetDoctor Report", "", f"_Generated {session.generated_at} by NetDoctor {session.tool_version}_", ""]
     for rep in session.reports:
-        out += [f"## {rep.target} — {rep.status.value.upper()}", "", f"**Summary:** {rep.summary}", ""]
+        heading = f"## {_md_escape(rep.target)} — {rep.status.value.upper()}"
+        out += [heading, "", f"**Summary:** {_md_escape(rep.summary)}", ""]
+        if verdict_text(rep):
+            out += [f"**Verdict:** {_md_escape(verdict_text(rep) or '')}", ""]
         out += ["| Check | Result |", "| --- | --- |"]
         for sev, label, detail in check_lines(rep):
             out.append(f"| {label} | {_ICONS[sev]} {_md_escape(detail)} |")
         out += ["", "### Findings", ""]
         for f in rep.findings:
             out.append(_md_finding(f))
+        if rep.ports:
+            out += ["", "### Ports", "", _md_escape(ports_text(rep))]
+        if rep.audit:
+            out += ["", "### Security audit", ""]
+            out += [f"- {_ICONS[GRADE_SEVERITY[i.grade]]} {_md_escape(audit_text(i))}" for i in rep.audit]
         if rep.traceroute and rep.traceroute.ok:
-            out += ["", "### Traceroute", "", "```text", *rep.traceroute.hops, "```"]
+            hops = [h.replace("```", "---") for h in rep.traceroute.hops]
+            out += ["", "### Traceroute", "", "```text", *hops, "```"]
         out.append("")
     return "\n".join(out)
 
 
 def _md_finding(f: Finding) -> str:
-    line = f"- {_ICONS[f.severity]} **{f.severity.name}** `{f.code}` — {f.message}"
-    return line + (f"  \n  _Hint:_ {f.hint}" if f.hint else "")
+    line = f"- {_ICONS[f.severity]} **{f.severity.name}** `{f.code}` — {_md_escape(f.message)}"
+    return line + (f"  \n  _Hint:_ {_md_escape(f.hint)}" if f.hint else "")

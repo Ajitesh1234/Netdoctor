@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .security import parse_ports
 
 log = logging.getLogger(__name__)
 
 MAX_CONFIG_BYTES = 1_048_576
-FORMATS = ("text", "markdown", "json", "html", "prometheus")
+FORMATS = ("text", "simple", "markdown", "json", "html", "prometheus")
 WATCH_FORMATS = ("text", "json")
 WATCH_ONLY = frozenset(
     {
@@ -69,6 +70,9 @@ class Settings:
     doh_servers: tuple[str, ...] = ()
     ca_bundle: str | None = None
     max_redirects: int = Config.max_redirects
+    audit: bool = False
+    ports: str = ""
+    reference: bool = True
     # thresholds
     latency_warn_ms: float = Config.latency_warn_ms
     jitter_warn_ms: float = Config.jitter_warn_ms
@@ -106,6 +110,9 @@ class Settings:
             samples=self.samples,
             workers=self.workers,
             max_redirects=self.max_redirects,
+            audit=self.audit,
+            ports=parse_ports(self.ports) if self.ports else (),
+            reference=Config.reference if self.reference else (),
             icmp=self.icmp,
             traceroute=self.traceroute,
             dns_compare=self.dns_compare,
@@ -204,6 +211,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Validator]]] = {
         "doh_servers": ("doh_servers", _strs),
         "ca_bundle": ("ca_bundle", _str),
         "max_redirects": ("max_redirects", _int),
+        "audit": ("audit", _bool),
+        "ports": ("ports", _str),
+        "reference": ("reference", _bool),
     },
     "thresholds": {
         "latency_warn_ms": ("latency_warn_ms", _num),
@@ -351,6 +361,11 @@ def apply_args(settings: Settings, args: Any) -> None:
         "log_format", "log_file", "metrics_port", "metrics_bind", "metrics_token_env", "webhook_kind", "webhook_secret_env",
     ):  # fmt: skip
         put(attr, getattr(args, attr, None))
+    put("ports", args.ports)
+    put("audit", True if args.audit else None)
+    put("reference", args.reference)
+    if args.simple and not args.json:
+        put("format", "simple")
     put("icmp", args.icmp)
     put("dns_compare", args.dns_compare)
     put("traceroute", args.traceroute)

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release line (currently 1.2.x) receives security fixes.
+Only the latest release line (currently 1.3.x) receives security fixes.
 
 ## Reporting a vulnerability
 

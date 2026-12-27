@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import http.client
 import socket
 import ssl
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TypeVar
 
 T = TypeVar("T")
@@ -20,6 +21,8 @@ _CERT_KINDS = {
     62: "hostname_mismatch",
     64: "hostname_mismatch",
 }
+
+_WINDOWS_UNREACHABLE = frozenset({10050, 10051, 10065})  # WSAENETDOWN, WSAENETUNREACH, WSAEHOSTUNREACH
 
 CERT_ERROR_KINDS = frozenset(_CERT_KINDS.values()) | {"cert_invalid"}
 
@@ -47,6 +50,35 @@ def run_with_timeout(fn: Callable[[], T], timeout: float) -> T:
     return box["value"]  # type: ignore[return-value]
 
 
+@contextlib.contextmanager
+def deadline(sock: socket.socket | None, seconds: float) -> Iterator[None]:
+    """Cut the connection after ``seconds`` in total.
+
+    A socket timeout restarts with every byte, so a server that drips its reply could hold a run for hours.
+    """
+    fired = threading.Event()
+
+    def abort() -> None:
+        fired.set()
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)  # not SSLSocket.shutdown: it drops the TLS state
+
+    timer = threading.Timer(seconds, abort)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except Exception as exc:
+        if fired.is_set():
+            raise TimeoutError(f"the server took more than {seconds:g}s to answer") from exc
+        raise
+    finally:
+        timer.cancel()
+    if fired.is_set():  # the cut can look like a normal end of reply
+        raise TimeoutError(f"the server took more than {seconds:g}s to answer")
+
+
 def classify_exception(exc: BaseException) -> str:
     """Map an exception to a stable, machine-readable ``error_kind``."""
     if isinstance(exc, ssl.SSLCertVerificationError):
@@ -63,7 +95,7 @@ def classify_exception(exc: BaseException) -> str:
         return classify_gaierror(exc)
     if isinstance(exc, ssl.SSLError):
         return "tls_error"
-    if isinstance(exc, OSError) and exc.errno in {
+    if isinstance(exc, OSError) and exc.errno in _WINDOWS_UNREACHABLE | {
         getattr(errno, n, -1) for n in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")
     }:
         return "unreachable"
