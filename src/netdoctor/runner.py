@@ -13,7 +13,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from . import __version__, analysis, netenv, protocols, scrub, security, verdict
+from . import __version__, analysis, netenv, netguard, protocols, scrub, security, verdict
 from .checks import dns as dns_check
 from .checks import http as http_check
 from .checks import icmp as icmp_check
@@ -24,6 +24,7 @@ from .checks import verify as verify_check
 from .checks.util import short_error
 from .config import Config, split_endpoint
 from .models import (
+    AuditItem,
     HttpResult,
     IcmpResult,
     ReferenceResult,
@@ -55,6 +56,10 @@ def _representatives(addresses: list[str], limit: int) -> list[str]:
     v4 = [a for a in addresses if ":" not in a]
     v6 = [a for a in addresses if ":" in a]
     return v4[:limit] + v6[:limit]
+
+
+def _allowed(addresses: list[str], cfg: Config) -> list[str]:
+    return [a for a in addresses if netguard.is_public(a)] if cfg.public_only else addresses
 
 
 def _verification_port(target: Target) -> int | None:
@@ -93,13 +98,16 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
     rep.dns = dns_check.check_dns(target, cfg)
 
     if rep.dns.ok:
-        addresses = rep.dns.addresses
+        addresses = _allowed(rep.dns.addresses, cfg)
+        if len(addresses) != len(rep.dns.addresses):  # one private answer is enough, as in netguard
+            raise netguard.refusal(target.host)
         rep.local_ipv4 = netenv.has_route(socket.AF_INET)
         rep.local_ipv6 = netenv.has_route(socket.AF_INET6)
         tls_port = _verification_port(target)
         if not target.is_ip and tls_port and analysis.dns_disagrees(rep.dns):
             answers = rep.dns.addresses + [a for r in rep.dns.public if r.ok for a in r.addresses]
             usable = [a for a in answers if rep.local_ipv6 or ":" not in a]
+            usable = _allowed(usable, cfg)
             rep.dns.verified = verify_check.verify_addresses(target.host, usable, tls_port, cfg.timeout, cfg.ca_bundle)
         ipv4 = next((a for a in addresses if ":" not in a), None)
         with ThreadPoolExecutor(max_workers=24, thread_name_prefix="nd-check") as pool:
@@ -109,7 +117,9 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
                 for addr in _representatives(addresses, cfg.max_addresses)
             ]
             tls_fut = (
-                pool.submit(tls_check.check_tls, target.host, target.tls_port, cfg.timeout, cfg.ca_bundle)
+                pool.submit(
+                    tls_check.check_tls, target.host, target.tls_port, cfg.timeout, cfg.ca_bundle, cfg.public_only
+                )
                 if target.tls_port
                 else None
             )
@@ -154,7 +164,7 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
     if rep.status is not Status.HEALTHY and _may_compare(rep, cfg):
         rep.reference = _measure_reference(cfg)
     rep.verdict = verdict.decide(rep)
-    addresses = rep.dns.addresses if rep.dns else []
+    addresses = _allowed(rep.dns.addresses, cfg) if rep.dns else []
     if cfg.ports and addresses:
         address = next((a for a in addresses if rep.local_ipv6 or ":" not in a), addresses[0])
         rep.ports_address = address
@@ -162,8 +172,12 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
     if addresses and (cfg.audit or rep.ports):
         try:
             rep.audit = (security.run_audit(target, rep, cfg) if cfg.audit else []) + security.port_items(rep.ports)
-        except Exception:
+        except Exception as exc:
             log.exception("security audit of %s failed", target.raw)
+            failed = AuditItem(
+                "error-audit", "audit", "unknown", "The audit could not be completed", type(exc).__name__
+            )
+            rep.audit = [failed, *security.port_items(rep.ports)]
     rep.duration_ms = round((time.perf_counter() - started) * 1000, 1)
     scrub.clean(rep)  # banners, headers and certificate names are chosen by the remote side
     return rep

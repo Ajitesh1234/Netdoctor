@@ -53,12 +53,68 @@ localhost:1: Not working
 
 ```bash
 netdoctor ssh://server.example smtp://mail.example ntp://pool.ntp.org   # check the protocol, not just the port
-netdoctor example.com --audit                      # TLS versions, headers, cookies, DNSSEC, CAA, SPF, DMARC
+netdoctor example.com --audit                      # TLS, certificates, web headers, DNS and mail policy
 netdoctor server.example --ports common            # or --ports 22,80,8000-8010
 netdoctor example.com --audit --json               # everything, machine readable
 ```
 
 **Only scan ports on machines you own or have permission to test.** A check never sends a user name or password.
+
+### What `--audit` checks
+
+| Area | Checks |
+| --- | --- |
+| TLS | SSL 3.0, TLS 1.0 and 1.1, TLS 1.2 and 1.3, broken cipher suites (NULL, anonymous, export, RC4, DES, 3DES), forward secrecy, post-quantum key exchange |
+| Certificate | details and SHA-256 fingerprint, key size, signature hash, intermediate expiry, lifetime against the CA/Browser Forum limit |
+| Web | HTTPS redirect, HSTS, Content-Security-Policy (including inline scripts), other security headers, cookie flags, CORS, HTTP TRACE, `security.txt` |
+| DNS and mail | DNSSEC, CAA, SPF, DMARC, MTA-STS, TLS reporting |
+
+The TLS checks send their own handshake messages, so they can ask about versions and ciphers that the OpenSSL on your
+machine refuses to use. Anything that could not be tested is reported as *not tested*.
+
+### In a pipeline
+
+```bash
+netdoctor example.com --audit --json -o baseline.json                   # once, when you are happy with the result
+netdoctor example.com --audit --baseline baseline.json                  # later: what changed?
+netdoctor example.com --audit --baseline baseline.json --fail-on worse  # exit 3 only if something got worse
+netdoctor example.com --audit --fail-on fail                            # or: exit 3 on any failed check
+netdoctor example.com --audit -f sarif -o netdoctor.sarif               # for code-scanning dashboards
+```
+
+A baseline is an ordinary `--json` report. Only what both runs looked at is compared, and with `--fail-on worse` a run
+that checks less than the baseline fails, including a check that gave a result before and cannot be tested now. With
+`--fail-on warn` or `fail`, checks that could not be tested are counted and printed but do not fail the run, unless part of
+the audit crashed.
+
+## Use it from an AI agent (MCP)
+
+`netdoctor-mcp` lets an AI agent run NetDoctor through the Model Context Protocol. It speaks the current
+stateless revision (`2026-07-28`) and the older handshake, over stdio, with no extra dependencies.
+
+```json
+{ "mcpServers": { "netdoctor": { "command": "netdoctor-mcp" } } }
+```
+
+If the command is not on your PATH, use `"command": "python", "args": ["-m", "netdoctor.mcp_server"]`.
+
+| Tool | What the agent gets |
+|------|---------------------|
+| `diagnose` | verdict, whose side the problem is on, confidence, finding codes, every check |
+| `security_audit` | the same plus graded security checks |
+| `check_internet` | the health of this computer's own connection |
+| `list_protocols` | every protocol that can be tested |
+| `scan_ports` | open ports, **only** if you start the server with `--allow-scan` |
+
+An agent can be talked into things by text it reads, so the defaults are cautious:
+
+* private, local and cloud-metadata addresses are refused, including ones reached by redirect
+  (`--allow-private` turns this off);
+* port scanning is off (`--allow-scan`);
+* 30 calls a minute (`--calls-per-minute`);
+* results say that banners, certificate names and headers are data from the remote server, not instructions.
+
+The server cannot know what you are allowed to test. That is still your responsibility.
 
 ## Protocols
 
@@ -95,11 +151,12 @@ This shows that those scenarios are handled. It is **not** a measured accuracy r
 | **ICMP / path** | Parsed `ping` (Linux, macOS, BSD, Windows) and optional `traceroute`. |
 | **Verdict** | One culprit with confidence and evidence. When a target has a problem, two well-known sites are tried to see whether it is just that target. |
 | **Other services** | Speaks the protocol (SSH, mail, databases, time, ...) instead of only opening the port. |
-| **Security audit** | `--audit`: old TLS versions, security headers, cookie flags, DNSSEC, CAA, SPF, DMARC. `--ports`: what is open. Anything that could not be tested is *unknown*, never pass or fail. |
+| **Security audit** | `--audit`: TLS versions and ciphers, post-quantum key exchange, certificates, web security, DNS and mail policy ([list](#what---audit-checks)). `--ports`: what is open. Anything that could not be tested is *unknown*, never pass or fail. |
 | **Over time** | `--watch`: change detection, recovery timing, **flap damping**, heartbeat, availability summary, graceful shutdown. |
 | **Alerting** | **Signed webhooks** (generic JSON or Slack-compatible) with SSRF protection, retries and a non-blocking queue. |
 | **Metrics** | **Prometheus** `/metrics` endpoint (loopback by default, optional bearer token) or textfile-collector output. |
-| **Reports** | `text`, `markdown`, `json` (versioned schema), **accessible self-contained `html`**, `prometheus`. |
+| **Reports** | `text`, `markdown`, `json` (versioned schema), **accessible self-contained `html`**, `sarif`, `prometheus`. |
+| **Change tracking** | `--baseline` shows what changed since an earlier run; `--fail-on` makes a CI job pass or fail. |
 | **Operations** | TOML config file with **strict validation**, `--print-config`, JSON logs, atomic report files, hardened systemd/Docker/Kubernetes examples. |
 
 **Engineering properties**
@@ -277,6 +334,7 @@ Full list: [docs/METRICS.md](docs/METRICS.md). Alert rules: [`examples/prometheu
 | `json` | Automation: versioned schema, stable `error_kind` and finding codes, `run_id` + `environment` for correlation |
 | `html` | A single self-contained, accessible file (semantic tables, text + symbol status, light/dark/print styles, no JavaScript, strict CSP) |
 | `prometheus` | Metrics text for the node_exporter textfile collector |
+| `sarif` | SARIF 2.1.0 for code-scanning dashboards: confirmed problems are results, untested checks are tool notifications |
 
 `-o FILE` writes **atomically** (a collector never sees a half-written file) and creates the file **owner-only (`0600`)**, since reports list internal hostnames and findings. Share deliberately with `--out-mode 640`/`644`.
 
@@ -304,6 +362,8 @@ Designed for scripts, cron and CI. With several targets the **worst** status win
 | `3` | **Failing**: at least one critical problem |
 | `130` | Interrupted (Ctrl-C) |
 | `143` | Terminated (SIGTERM) |
+
+With `--fail-on`, the code is `3` when the condition is met and `0` otherwise (usage errors are still `2`).
 
 In watch mode, a run that ends via `--max-runs` exits with the code for the **last** run's status.
 
@@ -341,7 +401,7 @@ Every finding has a stable `code` you can match on in automation (a test keeps t
 | Severity | Codes |
 | --- | --- |
 | **critical** | `DNS_NXDOMAIN` `DNS_BLOCKED_LOCALLY` `DNS_UNAVAILABLE` `DNS_FAILED` `TCP_UNREACHABLE` `TCP_HEAVY_LOSS` `TLS_CERT_EXPIRED` `TLS_CERT_NOT_YET_VALID` `TLS_HOSTNAME_MISMATCH` `TLS_SELF_SIGNED` `TLS_CERT_INVALID` `HTTP_SERVER_ERROR` `HTTP_LEGAL_BLOCK` `SERVICE_REFUSED` `SERVICE_WRONG_PROTOCOL` `SERVICE_ERROR` `SERVICE_NO_RESPONSE` `TLS_UNTRUSTED_ISSUER` `TLS_INTERFERENCE` `TLS_HANDSHAKE_FAILED` `HTTP_FAILED` `SERVICE_NO_REPLY` |
-| **warning** | `DNS_SINKHOLE` `DNS_TAMPERING_SUSPECTED` `DNS_SLOW` `TCP_PACKET_LOSS` `TCP_443_UNREACHABLE` `IP_FAMILY_BROKEN` `HIGH_LATENCY` `HIGH_JITTER` `TLS_EXPIRING_SOON` `HTTPS_UNAVAILABLE` `HTTP_FORBIDDEN` `HTTP_NOT_FOUND` `HTTP_RATE_LIMITED` `HTTP_CLIENT_ERROR` `SLOW_RESPONSE` `ICMP_PACKET_LOSS` `SOME_ADDRESSES_DOWN` `HTTP_INSECURE_REDIRECT` `CLOCK_SKEW` |
+| **warning** | `DNS_SINKHOLE` `DNS_TAMPERING_SUSPECTED` `DNS_SLOW` `TCP_PACKET_LOSS` `TCP_443_UNREACHABLE` `IP_FAMILY_BROKEN` `HIGH_LATENCY` `HIGH_JITTER` `TLS_EXPIRING_SOON` `HTTPS_UNAVAILABLE` `HTTP_FORBIDDEN` `HTTP_NOT_FOUND` `HTTP_RATE_LIMITED` `HTTP_CLIENT_ERROR` `SLOW_RESPONSE` `ICMP_PACKET_LOSS` `SOME_ADDRESSES_DOWN` `HTTP_INSECURE_REDIRECT` `CLOCK_SKEW` `HTTP_PRIVATE_REDIRECT` `ADDRESS_BECAME_PRIVATE` |
 | **info** | `DNS_MISMATCH` `DNS_PRIVATE` `TCP_PORT_CLOSED` `HTTP_AUTH_REQUIRED` `HTTP_REDIRECTED` `HTTP_REDIRECT_UNFOLLOWED` `ICMP_BLOCKED` `LOCAL_NO_IPV6` `SERVICE_NO_ENCRYPTION` |
 | **ok** | `ALL_CLEAR` |
 
@@ -357,7 +417,7 @@ Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter
 
 ```json
 {
-  "tool_version": "1.3.0",
+  "tool_version": "1.4.0",
   "generated_at": "2026-10-22T09:30:00Z",
   "reports": [
     {

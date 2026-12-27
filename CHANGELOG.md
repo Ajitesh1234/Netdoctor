@@ -4,6 +4,24 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 and the project follows [Semantic Versioning](https://semver.org/). JSON output is versioned separately
 via `schema_version`.
 
+## [1.4.0] - 2026-12-28
+
+### Added
+- **MCP server** (`netdoctor-mcp`) so AI agents can run NetDoctor. Private addresses and port scanning are off by default.
+- **Audit:** TLS versions and broken cipher suites tested with NetDoctor's own handshakes, forward secrecy, post-quantum
+  key exchange, certificate key, signature, chain expiry and lifetime, CORS, HTTP TRACE, `security.txt`, inline-script
+  policy, MTA-STS and TLS reporting.
+- **Pipelines:** `-f sarif`, `--baseline FILE` to show what changed, `--fail-on warn|fail|worse`.
+- **Python:** `public_only` setting to refuse private and local addresses; `BlockedTargetError`.
+
+### Fixed
+- A name that does not exist now says so plainly, with spelling advice.
+- Long DNS records shown by the audit are marked with `...` when cut.
+
+### Changed
+- JSON output gains a `changes` field (`null` unless `--baseline` is used); `schema_version` is unchanged.
+- The audit reports more warnings and failures than before for the same site, because it checks more.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

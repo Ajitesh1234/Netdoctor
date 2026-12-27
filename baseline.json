@@ -1,0 +1,395 @@
+{
+  "tool_version": "1.4.0",
+  "generated_at": "2026-12-27T19:39:45Z",
+  "reports": [
+    {
+      "target": "github.com",
+      "host": "github.com",
+      "dns": {
+        "ok": true,
+        "addresses": [
+          "4.186.157.192"
+        ],
+        "latency_ms": 18.91,
+        "skipped": false,
+        "error": null,
+        "error_kind": null,
+        "public": [
+          {
+            "server": "1.1.1.1",
+            "ok": true,
+            "addresses": [
+              "4.186.157.192"
+            ],
+            "rcode": 0,
+            "latency_ms": 6.94,
+            "error": null,
+            "error_kind": null,
+            "transport": "udp"
+          },
+          {
+            "server": "8.8.8.8",
+            "ok": true,
+            "addresses": [
+              "135.235.149.144"
+            ],
+            "rcode": 0,
+            "latency_ms": 79.15,
+            "error": null,
+            "error_kind": null,
+            "transport": "udp"
+          }
+        ],
+        "verified": {}
+      },
+      "tcp": [
+        {
+          "port": 443,
+          "address": "4.186.157.192",
+          "family": "ipv4",
+          "attempts": 5,
+          "successes": 5,
+          "loss_pct": 0.0,
+          "min_ms": 43.63,
+          "avg_ms": 59.61,
+          "max_ms": 71.05,
+          "jitter_ms": 13.12,
+          "error": null,
+          "error_kind": null,
+          "retransmits": 0
+        },
+        {
+          "port": 80,
+          "address": "4.186.157.192",
+          "family": "ipv4",
+          "attempts": 5,
+          "successes": 5,
+          "loss_pct": 0.0,
+          "min_ms": 37.67,
+          "avg_ms": 53.46,
+          "max_ms": 68.16,
+          "jitter_ms": 11.58,
+          "error": null,
+          "error_kind": null,
+          "retransmits": 0
+        }
+      ],
+      "tls": {
+        "ok": true,
+        "port": 443,
+        "handshake_ms": 92.95,
+        "version": "TLSv1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "subject": "github.com",
+        "issuer": "Sectigo Public Server Authentication CA DV E36",
+        "not_before": "2026-10-30T00:00:00Z",
+        "not_after": "2027-01-27T23:59:59Z",
+        "days_to_expiry": 31.2,
+        "san": [
+          "github.com",
+          "www.github.com"
+        ],
+        "error": null,
+        "error_kind": null
+      },
+      "http": {
+        "ok": true,
+        "scheme": "https",
+        "final_url": "https://github.com/",
+        "status": 200,
+        "reason": "OK",
+        "connect_ms": 89.69,
+        "ttfb_ms": 82.24,
+        "total_ms": 240.5,
+        "hops": [
+          {
+            "url": "https://github.com/",
+            "status": 200,
+            "reason": "OK",
+            "connect_ms": 89.69,
+            "ttfb_ms": 82.24,
+            "server": "github.com",
+            "location": null
+          }
+        ],
+        "fell_back_from_https": false,
+        "https_error": null,
+        "https_error_kind": null,
+        "error": null,
+        "error_kind": null
+      },
+      "icmp": {
+        "ok": true,
+        "available": true,
+        "sent": 5,
+        "received": 5,
+        "loss_pct": 0.0,
+        "min_ms": 39.0,
+        "avg_ms": 41.0,
+        "max_ms": 44.0,
+        "jitter_ms": null,
+        "error": null
+      },
+      "traceroute": null,
+      "findings": [
+        {
+          "severity": "ok",
+          "code": "ALL_CLEAR",
+          "message": "No problems detected.",
+          "hint": null,
+          "confidence": "high"
+        }
+      ],
+      "status": "healthy",
+      "summary": "No problems detected.",
+      "duration_ms": 6295.7,
+      "local_ipv4": true,
+      "local_ipv6": true,
+      "reference": [],
+      "service": null,
+      "verdict": {
+        "culprit": "none",
+        "confidence": "high",
+        "headline": "Nothing is wrong.",
+        "advice": "Nothing to do.",
+        "evidence": []
+      },
+      "audit": [
+        {
+          "id": "sslv3",
+          "area": "tls",
+          "grade": "pass",
+          "title": "SSL 3.0 is refused",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "old-tls",
+          "area": "tls",
+          "grade": "pass",
+          "title": "TLS 1.0 and 1.1 are refused",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "tls1.2",
+          "area": "tls",
+          "grade": "pass",
+          "title": "TLS 1.2 supported",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "tls1.3",
+          "area": "tls",
+          "grade": "pass",
+          "title": "TLS 1.3 supported",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "weak-ciphers",
+          "area": "tls",
+          "grade": "pass",
+          "title": "No NULL, anonymous, export, RC4, DES or 3DES cipher suites",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "forward-secrecy",
+          "area": "tls",
+          "grade": "warn",
+          "title": "Accepts connections without forward secrecy",
+          "detail": "RSA_WITH_AES_128_GCM_SHA256: traffic recorded today can be read if the key leaks later.",
+          "fix": "Allow only ECDHE or DHE key exchange."
+        },
+        {
+          "id": "pq-key-exchange",
+          "area": "tls",
+          "grade": "info",
+          "title": "No post-quantum key exchange",
+          "detail": "Recorded traffic could be decrypted by a future quantum computer.",
+          "fix": "Enable X25519MLKEM768 (needs TLS 1.3)."
+        },
+        {
+          "id": "certificate",
+          "area": "certificate",
+          "grade": "info",
+          "title": "Certificate for github.com",
+          "detail": "issued by Sectigo Public Server Authentication CA DV E36; EC 256 bit; SHA256-ECDSA; valid until 2027-01-27; SHA-256 7dc4d85cf1e310971225bc9a9257679043a243d70a3cc2a91cc5d389892c2776; names: github.com, www.github.com",
+          "fix": ""
+        },
+        {
+          "id": "cert-key",
+          "area": "certificate",
+          "grade": "pass",
+          "title": "Certificate key size is adequate",
+          "detail": "EC 256 bit",
+          "fix": ""
+        },
+        {
+          "id": "cert-signature",
+          "area": "certificate",
+          "grade": "pass",
+          "title": "Certificate signature algorithm is sound",
+          "detail": "SHA256-ECDSA",
+          "fix": ""
+        },
+        {
+          "id": "chain-expiry",
+          "area": "certificate",
+          "grade": "pass",
+          "title": "Intermediate certificates are in date",
+          "detail": "Sectigo Public Server Authentication CA DV E36: 2036-03-21",
+          "fix": ""
+        },
+        {
+          "id": "hsts",
+          "area": "http",
+          "grade": "pass",
+          "title": "HSTS enabled",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "csp",
+          "area": "http",
+          "grade": "pass",
+          "title": "Content-Security-Policy set",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "nosniff",
+          "area": "http",
+          "grade": "pass",
+          "title": "MIME sniffing disabled",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "framing",
+          "area": "http",
+          "grade": "pass",
+          "title": "Framing is restricted",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "referrer",
+          "area": "http",
+          "grade": "pass",
+          "title": "Referrer-Policy set",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "cookies",
+          "area": "http",
+          "grade": "warn",
+          "title": "Cookies lack protective flags",
+          "detail": "_octo: missing HttpOnly",
+          "fix": "Add Secure, HttpOnly and SameSite."
+        },
+        {
+          "id": "server-version",
+          "area": "http",
+          "grade": "pass",
+          "title": "No software versions disclosed",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "cors",
+          "area": "http",
+          "grade": "pass",
+          "title": "CORS does not expose logged-in data to other sites",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "http-trace",
+          "area": "http",
+          "grade": "pass",
+          "title": "HTTP TRACE is off",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "security-txt",
+          "area": "http",
+          "grade": "pass",
+          "title": "security.txt published",
+          "detail": "https://hackerone.com/github",
+          "fix": ""
+        },
+        {
+          "id": "https-redirect",
+          "area": "http",
+          "grade": "pass",
+          "title": "HTTP redirects to HTTPS",
+          "detail": "",
+          "fix": ""
+        },
+        {
+          "id": "dnssec",
+          "area": "dns",
+          "grade": "warn",
+          "title": "DNSSEC is not enabled",
+          "detail": "Answers for this name are not signed.",
+          "fix": "Enable DNSSEC at your DNS provider."
+        },
+        {
+          "id": "caa",
+          "area": "dns",
+          "grade": "pass",
+          "title": "CAA restricts certificate issuers",
+          "detail": "issue digicert.com; issue globalsign.com; issue letsencrypt.org; issue sectigo.com; issuewild digicert.com; issuewild letsencrypt.org; issuewild sectigo.com",
+          "fix": ""
+        },
+        {
+          "id": "spf",
+          "area": "dns",
+          "grade": "pass",
+          "title": "SPF record present",
+          "detail": "v=spf1 ip4:192.30.252.0/22 ip4:172.170.10.240/28 ip4:40.78.162.192/28 ip4:172.170.3.48/28 include:spf.protection.outlook.com include:_netblocks.google.com include:_netblocks2.google.com include:mail.zendesk.com include:_spf.salesforce.com include:servers.mcsv.net include:mktomail.com include:sendgrid.net ip4:62.253.227.114 ip4:166.78.69.169 ip4:166.78.69.170 ip4:166.78.71.131 ~all",
+          "fix": ""
+        },
+        {
+          "id": "dmarc",
+          "area": "dns",
+          "grade": "pass",
+          "title": "DMARC enforced",
+          "detail": "v=DMARC1; p=quarantine; sp=reject; pct=100; rua=mailto:dmarc@github.com; ruf=mailto:dmarc@github.com; fo=1",
+          "fix": ""
+        },
+        {
+          "id": "mta-sts",
+          "area": "mail",
+          "grade": "info",
+          "title": "No MTA-STS policy",
+          "detail": "Mail to this domain can be downgraded to plain text by an attacker.",
+          "fix": "Publish an MTA-STS policy (RFC 8461)."
+        },
+        {
+          "id": "tls-rpt",
+          "area": "mail",
+          "grade": "info",
+          "title": "No TLS reporting",
+          "detail": "You are not told when mail encryption fails.",
+          "fix": ""
+        }
+      ],
+      "ports": [],
+      "ports_address": null,
+      "changes": null,
+      "compared": []
+    }
+  ],
+  "schema_version": 1,
+  "run_id": "b695d67409ba46a7ae710276e8149581",
+  "environment": {
+    "python": "3.13.2",
+    "platform": "Windows-11"
+  }
+}

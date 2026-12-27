@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import http.client
 import logging
 import ssl
 import time
 from urllib.parse import urljoin, urlsplit
 
-from .. import __version__
+from .. import __version__, netguard
 from ..config import Config
 from ..models import HttpHop, HttpResult
 from ..target import Target
@@ -32,14 +31,13 @@ def _format_url(scheme: str, host: str, port: int, path: str) -> str:
 
 
 def _request(
-    scheme: str, host: str, port: int, path: str, timeout: float, ca_bundle: str | None = None
+    scheme: str, host: str, port: int, path: str, timeout: float, ca_bundle: str | None, public_only: bool
 ) -> tuple[HttpHop, str | None]:
+    ctx = None
     if scheme == "https":
         ctx = ssl.create_default_context(cafile=ca_bundle)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
-    else:
-        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    conn = netguard.http_connection(host, port, timeout, ctx, public_only)
     try:
         t0 = time.perf_counter()
         conn.connect()
@@ -77,9 +75,10 @@ def fetch(scheme: str, host: str, port: int, path: str, cfg: Config) -> HttpResu
             return _fail(hops, started, "redirect loop detected", "redirect_loop", cur[0])
         seen.add(url)
         try:
-            hop, location = _request(*cur, cfg.timeout, cfg.ca_bundle)
+            hop, location = _request(*cur, cfg.timeout, cfg.ca_bundle, cfg.public_only)
         except Exception as exc:  # noqa: BLE001
-            failed = _fail(hops, started, short_error(exc), classify_exception(exc), cur[0])
+            kind = "blocked" if isinstance(exc, netguard.BlockedTargetError) else classify_exception(exc)
+            failed = _fail(hops, started, short_error(exc), kind, cur[0])
             failed.final_url = url
             return failed
         hops.append(hop)
@@ -135,7 +134,7 @@ def check_http(target: Target, cfg: Config) -> HttpResult:
 
     https = fetch("https", target.host, target.default_port("https"), target.path, cfg)
     # Certificate errors mean TLS *works*; falling back to HTTP would hide a real problem.
-    if https.ok or https.error_kind in CERT_ERROR_KINDS:
+    if https.ok or https.error_kind in (*CERT_ERROR_KINDS, "blocked"):
         return https
     http_port = target.port if target.port and target.port != 443 else 80
     plain = fetch("http", target.host, http_port, target.path, cfg)

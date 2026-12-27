@@ -7,6 +7,7 @@ import re
 
 from .models import (
     AuditItem,
+    Change,
     ConnectionReport,
     Culprit,
     Finding,
@@ -52,6 +53,22 @@ def ports_text(rep: TargetReport) -> str:
     return f"{where}open: {opened}" + "".join(f"; {count} {name}" for name, count in others if count)
 
 
+def change_text(c: Change) -> str:
+    if c.kind == "certificate":
+        what = "certificate replaced"
+    elif c.kind == "address":
+        what = "addresses"
+    else:
+        what = f"{c.kind} {c.id}"
+    before = c.before or "not there"
+    after = c.after or "gone"
+    return f"{'WORSE  ' if c.worse else ''}{what}: {before} -> {after}"
+
+
+def changes_title(rep: TargetReport) -> str:
+    return "Changes since the baseline" if rep.changes else "No changes since the baseline"
+
+
 def verdict_text(rep: TargetReport) -> str | None:
     v = rep.verdict
     if v is None or v.culprit is Culprit.NONE:
@@ -74,6 +91,9 @@ def explain_report(rep: TargetReport) -> str:
     warned = sum(i.grade == "warn" for i in rep.audit)
     if failed or warned:
         out.append(f"  Security: {failed} problem(s), {warned} warning(s). Run without --simple to see them.")
+    if rep.changes is not None:
+        out.append(f"  {changes_title(rep)}")
+        out += [f"    {change_text(c)}" for c in rep.changes]
     return "\n".join(out)
 
 
@@ -223,6 +243,9 @@ def render_text(session: SessionReport, *, ascii_only: bool = False, color: bool
             for item in rep.audit:
                 sev = GRADE_SEVERITY[item.grade]
                 out.append(f"    {_paint(icons[sev], sev, color)} {audit_text(item)}")
+        if rep.changes is not None:
+            out += ["", f"  {changes_title(rep)}" + (":" if rep.changes else "")]
+            out += [f"    {change_text(c)}" for c in rep.changes]
         if rep.traceroute and rep.traceroute.ok:
             out += ["", "  Traceroute:"] + [f"    {h}" for h in rep.traceroute.hops]
         out.append("")
@@ -257,6 +280,9 @@ def render_markdown(session: SessionReport) -> str:
         if rep.audit:
             out += ["", "### Security audit", ""]
             out += [f"- {_ICONS[GRADE_SEVERITY[i.grade]]} {_md_escape(audit_text(i))}" for i in rep.audit]
+        if rep.changes is not None:
+            out += ["", f"### {changes_title(rep)}", ""]
+            out += [f"- {_md_escape(change_text(c))}" for c in rep.changes]
         if rep.traceroute and rep.traceroute.ok:
             hops = [h.replace("```", "---") for h in rep.traceroute.hops]
             out += ["", "### Traceroute", "", "```text", *hops, "```"]

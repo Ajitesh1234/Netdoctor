@@ -26,7 +26,7 @@ from .security import parse_ports
 log = logging.getLogger(__name__)
 
 MAX_CONFIG_BYTES = 1_048_576
-FORMATS = ("text", "simple", "markdown", "json", "html", "prometheus")
+FORMATS = ("text", "simple", "markdown", "json", "html", "prometheus", "sarif")
 WATCH_FORMATS = ("text", "json")
 WATCH_ONLY = frozenset(
     {

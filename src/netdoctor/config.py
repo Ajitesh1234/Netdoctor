@@ -45,6 +45,8 @@ class Config:
     """Also run the security audit (TLS versions, HTTP headers, DNS records)."""
     ports: tuple[int, ...] = ()
     """TCP ports to check for being open; only scan hosts you may test."""
+    public_only: bool = False
+    """Refuse private and local addresses. Turn on when the target comes from someone else."""
     doh_servers: tuple[str, ...] = ()
     """RFC 8484 DNS-over-HTTPS endpoints (https:// URLs) for an encrypted cross-check."""
 

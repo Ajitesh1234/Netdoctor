@@ -34,6 +34,7 @@ _FIXED: dict[str, Judgement] = {
     "TCP_443_UNREACHABLE": (Culprit.WEBSITE, "low"),
     "IP_FAMILY_BROKEN": (Culprit.PATH, "low"),
     "SOME_ADDRESSES_DOWN": (Culprit.WEBSITE, "medium"),
+    "ADDRESS_BECAME_PRIVATE": (Culprit.UNKNOWN, "low"),
     "TLS_CERT_EXPIRED": (Culprit.WEBSITE, "high"),
     "TLS_CERT_NOT_YET_VALID": (Culprit.UNKNOWN, "low"),  # most often a wrong clock on this computer
     "TLS_HOSTNAME_MISMATCH": (Culprit.WEBSITE, "high"),
@@ -47,6 +48,7 @@ _FIXED: dict[str, Judgement] = {
     "HTTP_SERVER_ERROR": (Culprit.WEBSITE, "high"),
     "HTTP_NOT_FOUND": (Culprit.WEBSITE, "high"),
     "HTTP_INSECURE_REDIRECT": (Culprit.WEBSITE, "high"),
+    "HTTP_PRIVATE_REDIRECT": (Culprit.WEBSITE, "high"),
     "HTTP_LEGAL_BLOCK": (Culprit.WEBSITE, "medium"),
     "HTTP_FORBIDDEN": (Culprit.WEBSITE, "medium"),
     "HTTP_RATE_LIMITED": (Culprit.WEBSITE, "medium"),
@@ -171,7 +173,11 @@ def decide(rep: TargetReport) -> Verdict:
         evidence.append(_reference_summary(rep.reference))
     headline = _HEADLINES[culprit]
     advice = top.hint if culprit is Culprit.WEBSITE and top.hint else _ADVICE[culprit]
-    if top.code == "TLS_CERT_NOT_YET_VALID":
+    if top.code == "DNS_NXDOMAIN" and culprit is Culprit.WEBSITE:
+        # "the website is broken" would be wrong: there is no website at this name
+        headline = "This address does not exist."
+        advice = "Check the spelling. If it is right, the domain may be unregistered, expired or missing a DNS record."
+    elif top.code == "TLS_CERT_NOT_YET_VALID":
         advice = (
             "Check your computer's clock (date and time) first. If they are right, the site's certificate is wrong."
         )

@@ -36,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, netguard
 from .checks.util import classify_exception, run_with_timeout, short_error
 from .models import to_plain
 from .watch import WatchEvent, format_duration
@@ -106,18 +106,7 @@ def redact_url(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname or '?'}/..."
 
 
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
-
-
-def is_public_ip(ip: str) -> bool:
-    """True only for globally routable unicast addresses."""
-    addr = ipaddress.ip_address(ip)
-    if isinstance(addr, ipaddress.IPv6Address):
-        if addr.ipv4_mapped is not None:
-            return is_public_ip(str(addr.ipv4_mapped))
-        if addr in _NAT64:  # may embed a private IPv4 address; refuse conservatively
-            return False
-    return addr.is_global and not addr.is_multicast
+is_public_ip = netguard.is_public
 
 
 def resolve_destination(host: str, port: int, *, allow_private: bool, timeout: float) -> list[str]:

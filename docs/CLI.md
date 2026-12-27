@@ -25,7 +25,7 @@ Any option below can also be set in a [config file](CONFIGURATION.md); flags win
 | `--sites` | `TARGET` | alias for positional targets |
 | `--config` | `FILE` | TOML config file (unknown keys are an error) |
 | `--print-config` |  | print the effective settings (secrets redacted) and exit |
-| `-f`, `--format` | `text` \| `simple` \| `markdown` \| `json` \| `html` \| `prometheus` | output format (default: text) |
+| `-f`, `--format` | `text` \| `simple` \| `markdown` \| `json` \| `html` \| `prometheus` \| `sarif` | output format (default: text) |
 | `--json` |  | shortcut for --format json |
 | `-o`, `--out` | `FILE` | write the report to FILE (atomically, UTF-8) instead of stdout |
 | `--out-mode` | `MODE` | permissions for new report files as octal, e.g. 640 (default: 600 = owner only) |
@@ -45,6 +45,15 @@ Any option below can also be set in a [config file](CONFIGURATION.md); flags win
 | `--resolver` | `IP` | public resolver for the cross-check (repeatable) |
 | `--doh` |  | also cross-check with DNS-over-HTTPS (Cloudflare and Google) |
 | `--doh-server` | `URL` | custom DoH endpoint, https:// (repeatable) |
+
+## Pipelines
+
+keep a --json report, then ask what changed or fail the job
+
+| Option | Argument | Description |
+| --- | --- | --- |
+| `--baseline` | `FILE` | show what changed since this earlier --json report |
+| `--fail-on` | `warn` \| `fail` \| `worse` | exit 3 only for warnings or worse, for failures, or for anything worse than --baseline; else exit 0 |
 
 ## Watch mode
 

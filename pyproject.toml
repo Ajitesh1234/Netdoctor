@@ -48,6 +48,7 @@ Changelog = "https://github.com/Ajitesh1234/Netdoctor/blob/main/CHANGELOG.md"
 
 [project.scripts]
 netdoctor = "netdoctor.cli:main"
+netdoctor-mcp = "netdoctor.mcp_server:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "netdoctor.__version__" }

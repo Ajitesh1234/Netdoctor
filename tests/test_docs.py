@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from netdoctor import __version__, cli, notify
+from netdoctor import __version__, cli, mcp_server, notify
 
 ROOT = Path(__file__).resolve().parent.parent
 MD_FILES = [
@@ -130,7 +130,8 @@ def test_documented_command_examples_use_real_flags():
 
 
 def test_every_documented_flag_in_the_readme_exists():
-    known = {opt for a in cli.build_parser()._actions for opt in a.option_strings}
+    parsers = (cli.build_parser(), mcp_server.build_parser())
+    known = {opt for parser in parsers for a in parser._actions for opt in a.option_strings}
     mentioned = set(re.findall(r"`(--[a-z][a-z0-9-]+)", read("README.md")))
     assert mentioned - known == set(), f"README mentions flags that do not exist: {sorted(mentioned - known)}"
 

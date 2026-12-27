@@ -9,16 +9,17 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Sequence
-from typing import TextIO
+from typing import Any, TextIO
 
-from . import __version__, local, protocols, report
+from . import __version__, baseline, local, protocols, report
 from .fsutil import atomic_write_text, open_private
 from .htmlreport import render_html
 from .logsetup import setup_logging
 from .metrics import MetricsServer, render_prometheus
-from .models import Culprit, SessionReport, Status, to_plain
+from .models import Culprit, SessionReport, Severity, Status, to_plain
 from .notify import WebhookConfig, WebhookNotifier, redact_url
 from .runner import run
+from .sarif import render_sarif
 from .settings import (
     DEFAULT_METRICS_TOKEN_ENV,
     DEFAULT_WEBHOOK_SECRET_ENV,
@@ -49,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="netdoctor",
         description="Find out what is wrong with a website, server or connection, and whose fault it is.",
         epilog=(
-            "Exit codes: 0 healthy, 1 degraded, 2 usage error, 3 failing, 130 interrupted (Ctrl-C), 143 terminated (SIGTERM). "
+            "Exit codes: 0 healthy, 1 degraded, 2 usage error, 3 failing (or --fail-on met), 130 interrupted (Ctrl-C), 143 terminated (SIGTERM). "
             "Precedence: built-in defaults < --config file < command-line flags."
         ),
     )
@@ -100,6 +101,13 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--doh-server", action="append", metavar="URL", help="custom DoH endpoint, https:// (repeatable)")
     p.add_argument(
         "--ca-bundle", metavar="PEM", help="trust these CAs instead of the system store (corporate proxy CA)"
+    )
+    g = p.add_argument_group("pipelines", "keep a --json report, then ask what changed or fail the job")
+    g.add_argument("--baseline", metavar="FILE", help="show what changed since this earlier --json report")
+    g.add_argument(
+        "--fail-on",
+        choices=["warn", "fail", "worse"],
+        help="exit 3 only for warnings or worse, for failures, or for anything worse than --baseline; else exit 0",
     )
     w = p.add_argument_group("watch mode", "continuous monitoring: report only what changes")
     w.add_argument(
@@ -298,6 +306,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if internet:
             settings.targets = []
         validate_settings(settings, need_targets=not internet)
+        if (args.baseline or args.fail_on) and (internet or settings.watch):
+            raise SettingsError(
+                "--baseline and --fail-on work on one check of targets, not --watch or --check-internet"
+            )
+        if args.fail_on == "worse" and not args.baseline:
+            raise SettingsError("--fail-on worse needs --baseline FILE to compare with")
+        old = baseline.load(args.baseline) if args.baseline else None
         try:
             setup_logging(settings.verbose, settings.log_format, settings.log_file)
         except OSError as exc:
@@ -314,7 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _check_internet(settings)
         if settings.watch:
             return _watch(settings)
-        return _one_shot(settings)
+        return _one_shot(settings, old, args.fail_on)
     except BrokenPipeError:  # `netdoctor ... | head`: exit quietly instead of printing a traceback
         _silence_stdout()
         return EXIT_PIPE
@@ -332,6 +347,8 @@ def _render(session: SessionReport, s: Settings) -> str:
         return render_html(session)
     if s.format == "prometheus":
         return render_prometheus(session)
+    if s.format == "sarif":
+        return render_sarif(session) + "\n"
     to_file = bool(s.out)
     return report.render_text(
         session,
@@ -340,12 +357,49 @@ def _render(session: SessionReport, s: Settings) -> str:
     )
 
 
-def _one_shot(s: Settings) -> int:
+def _compare(session: SessionReport, old: dict[str, dict[str, Any]], fmt: str) -> bool:
+    """Attach the differences to each report. Returns whether anything could not be compared."""
+    incomplete = False
+    for rep in session.reports:
+        if rep.target not in old:
+            print(f"netdoctor: warning: {rep.target} is not in the baseline", file=sys.stderr)
+            incomplete = True
+            continue
+        rep.changes = baseline.compare(rep, old[rep.target])
+        rep.compared = baseline.compared_sections(rep, old[rep.target])
+        for part in baseline.not_rechecked(rep, old[rep.target]):
+            print(
+                f"netdoctor: warning: {rep.target}: in the baseline but not checked this time: {part}", file=sys.stderr
+            )
+            incomplete = True
+        if fmt in ("html", "prometheus"):  # these have nowhere to show it
+            for change in rep.changes:
+                print(f"netdoctor: {rep.target}: {report.change_text(change)}", file=sys.stderr)
+    return incomplete
+
+
+def _tripped(session: SessionReport, level: str, incomplete: bool) -> bool:
+    """Whether ``--fail-on`` should fail the run."""
+    if level == "worse":
+        return incomplete or any(c.worse for rep in session.reports for c in rep.changes or [])
+    severity = Severity.WARNING if level == "warn" else Severity.CRITICAL
+    grades = ("warn", "fail") if level == "warn" else ("fail",)
+    statuses = (Status.DEGRADED, Status.FAILING) if level == "warn" else (Status.FAILING,)
+    return any(
+        rep.status in statuses
+        or any(f.severity >= severity for f in rep.findings)
+        or any(i.grade in grades or i.id.startswith("error-") for i in rep.audit)
+        for rep in session.reports
+    )
+
+
+def _one_shot(s: Settings, old: dict[str, dict[str, Any]] | None = None, fail_on: str | None = None) -> int:
     try:
         session = run(s.targets, s.to_config())
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return EXIT_INTERRUPTED
+    incomplete = _compare(session, old, s.format) if old is not None else False
     text = _render(session, s)
     if s.out:
         try:
@@ -356,7 +410,12 @@ def _one_shot(s: Settings) -> int:
         print(f"Report written to {s.out}", file=sys.stderr)
     else:
         _write_stdout(text)
-    return _EXIT_FOR[session.worst_status]
+    if not fail_on:
+        return _EXIT_FOR[session.worst_status]
+    untested = sum(i.grade == "unknown" for rep in session.reports for i in rep.audit)
+    if untested:
+        print(f"netdoctor: note: {untested} check(s) could not be tested and are not counted", file=sys.stderr)
+    return EXIT_FAILING if _tripped(session, fail_on, incomplete) else EXIT_HEALTHY
 
 
 # --------------------------------------------------------------------------- watch

@@ -407,6 +407,15 @@ def _expiry_window(tls: TlsResult, cfg: Config) -> float:
     return min(window, (end - start) / 86400 / 4)
 
 
+def _became_private() -> Finding:
+    return Finding(
+        WARN,
+        "ADDRESS_BECAME_PRIVATE",
+        "The name started pointing at a private address during the test, so part of it was not run.",
+        "This can be an attempt to reach internal services (DNS rebinding).",
+    )
+
+
 def _tls(tls: TlsResult | None, rep: TargetReport, cfg: Config, out: list[Finding]) -> None:
     if tls is None:
         return
@@ -424,6 +433,9 @@ def _tls(tls: TlsResult | None, rep: TargetReport, cfg: Config, out: list[Findin
             )
         return
     kind = tls.error_kind
+    if kind == "blocked":
+        out.append(_became_private())
+        return
     table = {
         "cert_expired": (
             CRIT,
@@ -589,6 +601,20 @@ def _http(rep: TargetReport, cfg: Config, out: list[Finding]) -> None:
 
     if not http.ok:
         redirected = bool(http.hops)
+        if http.error_kind == "blocked" and not redirected:  # the name moved; nothing redirected us
+            if not any(f.code == "ADDRESS_BECAME_PRIVATE" for f in out):
+                out.append(_became_private())
+            return
+        if http.error_kind == "blocked":
+            out.append(
+                Finding(
+                    WARN,
+                    "HTTP_PRIVATE_REDIRECT",
+                    "The site redirects to a private or local address, which was not followed.",
+                    "A public site should not send visitors into a private network. Check the redirect.",
+                )
+            )
+            return
         if not redirected and rep.tls and not rep.tls.ok and http.error_kind == rep.tls.error_kind:
             return  # the same server, already explained by the TLS finding
         if http.error_kind in CERT_ERROR_KINDS:

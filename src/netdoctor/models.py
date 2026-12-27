@@ -190,6 +190,18 @@ class PortResult:
     service: str = ""
 
 
+@dataclass
+class Change:
+    """One difference from a baseline report."""
+
+    kind: str
+    """``finding``, ``check``, ``port``, ``certificate`` or ``address``."""
+    id: str
+    before: str | None
+    after: str | None
+    worse: bool
+
+
 class Culprit(str, enum.Enum):
     NONE = "none"
     YOUR_NETWORK = "your_network"
@@ -261,6 +273,10 @@ class TargetReport:
     ports: list[PortResult] = field(default_factory=list)
     ports_address: str | None = None
     """The address the port check scanned."""
+    changes: list[Change] | None = None
+    """Differences from the ``--baseline`` report; ``None`` if this target was not compared."""
+    compared: list[str] = field(default_factory=list)
+    """Which parts were compared with the baseline: ``findings``, ``audit``, ``ports``."""
 
     @property
     def ok(self) -> bool:

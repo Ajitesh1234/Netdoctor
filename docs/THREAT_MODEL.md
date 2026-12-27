@@ -8,14 +8,15 @@ or removed). It is a description of design intent plus evidence, **not** a third
 
 A diagnostic CLI and library. It makes outbound network requests to targets you name, to public DNS
 resolvers and reference addresses (optional), and to a webhook you configure (optional). It has **no inbound surface** except the
-optional watch-mode metrics endpoint. It stores nothing, phones home nowhere, and has **zero runtime
+optional watch-mode metrics endpoint. (`netdoctor-mcp` takes requests from the program that starts it, over stdin only.) It stores nothing, phones home nowhere, and has **zero runtime
 dependencies** (Python standard library only), so there is no third-party code in the runtime to audit.
 
 ### Data that leaves the machine
 | Destination | Data | When |
 | --- | --- | --- |
 | Each target | DNS lookups, TCP/TLS handshakes, one HTTP `GET` (`User-Agent: netdoctor/<version>`; the body is never downloaded), or the opening exchange of the chosen protocol, without credentials | always |
-| Each target | handshakes with old TLS versions, connects to the listed ports | only with `--audit` / `--ports` |
+| Each target | handshakes with old TLS versions and weak ciphers, a `TRACE` request, a request with a test `Origin`, `/.well-known/security.txt`, connects to the listed ports | only with `--audit` / `--ports` |
+| `mta-sts.<domain>` | one `GET` for the published mail policy | only with `--audit`, when the domain publishes one, unless `--no-dns-compare` |
 | Reference addresses (`1.1.1.1:443`, `8.8.8.8:443`) | a TCP connection, no data | when a target has a problem, unless `--no-reference` or `--no-dns-compare` |
 | `example.com`, `cloudflare.com`, `connectivitycheck.gstatic.com`, `pool.ntp.org`, reference addresses | lookups, one `GET`, one time request | only with `--check-internet` (with `--no-dns-compare`: only the two lookups, through your own resolver) |
 | Public resolvers (default `1.1.1.1`, `8.8.8.8`) | the **hostnames** you check | unless `--no-dns-compare` |
@@ -61,6 +62,10 @@ Single-label and `.local` names are never sent to public resolvers.
 | T19 | **Terminal escape injection** through a server's banner, header or certificate name | Control and bidirectional-override characters are replaced before anything is displayed or sent | `tests/test_protocols.py::test_a_hostile_banner_cannot_send_terminal_escape_codes` |
 | T20 | **Credential exposure by protocol checks** | Probes send only the opening exchange; no user name or password | `tests/test_protocols.py::test_no_probe_ever_sends_a_password` |
 | T21 | **Cookie values leaking into audit reports** | Only cookie names are recorded | `tests/test_audit.py::test_missing_headers_and_weak_cookies_are_graded_without_leaking_values` |
+| T22 | **An AI agent steered into probing internal services** by text it read | `netdoctor-mcp` refuses private, local and known cloud-metadata addresses at every connection, including redirects, and pins the checked address; port scanning is off; calls are rate limited | `tests/test_netguard.py`, `tests/test_mcp_server.py`, `tests/test_hardening.py` |
+| T23 | **Prompt injection through server-supplied text** (banners, certificate names, headers) | Control characters are removed and every MCP result is labelled as data from the remote server. This lowers the risk and cannot remove it | `tests/test_mcp_server.py` |
+| T24 | **Hostile certificate or TLS messages** against the hand-written parsers | Bounds-checked; malformed input becomes *unknown* | `tests/test_x509.py`, `tests/test_tlsprobe.py` |
+| T25 | **Hostile baseline file** | Size cap, strict shape check, control characters removed | `tests/test_ci_features.py` |
 
 ## 4. Known limitations and residual risk
 

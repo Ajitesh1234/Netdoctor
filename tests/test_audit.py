@@ -40,11 +40,17 @@ def dns_server(zone, *, authenticated=False, truncate_udp=False):
         records_ = b"".join(b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 60, len(r)) + r for r in rdata)
         return qid + struct.pack("!HHHHH", flags, 1, len(rdata), 0, 0) + question + records_
 
-    udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp_sock.bind(("127.0.0.1", 0))
-    port = udp_sock.getsockname()[1]
-    tcp_sock = socket.socket()
-    tcp_sock.bind(("127.0.0.1", port))
+    for _attempt in range(20):  # the free UDP port may be taken on TCP
+        udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_sock.bind(("127.0.0.1", 0))
+        port = udp_sock.getsockname()[1]
+        tcp_sock = socket.socket()
+        try:
+            tcp_sock.bind(("127.0.0.1", port))
+            break
+        except OSError:
+            udp_sock.close()
+            tcp_sock.close()
     tcp_sock.listen()
 
     def udp_loop():
@@ -72,7 +78,8 @@ def dns_server(zone, *, authenticated=False, truncate_udp=False):
 
 
 def txt(text):
-    return bytes([len(text)]) + text.encode()
+    chunks = [text[i : i + 255] for i in range(0, len(text), 255)]
+    return b"".join(bytes([len(c)]) + c.encode() for c in chunks)
 
 
 def grades(items):
@@ -260,3 +267,15 @@ def test_no_dns_compare_keeps_the_internet_check_away_from_third_parties(monkeyp
     monkeypatch.setattr(local, "_clock", forbidden)
     result = local.check_internet(Config(dns_compare=False, timeout=1), names=("localhost",))
     assert result.verdict.culprit is Culprit.UNKNOWN
+
+
+@pytest.mark.parametrize("length", [300, 900])
+def test_long_dns_records_are_kept_or_visibly_cut(length):
+    record = "v=spf1 " + "include:mail.example.test " * ((length - 12) // 26) + "-all"
+    with dns_server({("example.test", records.TXT): [txt(record)]}) as port:
+        items = audit.dns_items("example.test", ["127.0.0.1"], 2, port)
+    detail = next(i.detail for i in items if i.id == "spf")
+    if len(record) <= 500:
+        assert detail == record
+    else:
+        assert detail.endswith("...") and len(detail) <= 500

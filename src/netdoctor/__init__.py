@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 from .api import audit, check_internet, diagnose, diagnose_async, list_protocols, scan_ports
 from .config import Config
@@ -19,11 +19,13 @@ from .models import (
     TargetReport,
     Verdict,
 )
+from .netguard import BlockedTargetError
 from .runner import run
 from .watch import Watcher, WatchEvent, WatchSummary
 
 __all__ = [
     "AuditItem",
+    "BlockedTargetError",
     "Config",
     "ConnectionReport",
     "Culprit",

@@ -5,11 +5,11 @@ IP-literal targets are verified against IP subjectAltName entries (no SNI is sen
 
 from __future__ import annotations
 
-import socket
 import ssl
 import time
 from typing import Any, cast
 
+from .. import netguard
 from ..models import TlsResult
 from .util import classify_exception, ms, short_error
 
@@ -48,15 +48,19 @@ def tls_result_from(
     )
 
 
-def check_tls(host: str, port: int, timeout: float, ca_bundle: str | None = None) -> TlsResult:
+def check_tls(
+    host: str, port: int, timeout: float, ca_bundle: str | None = None, public_only: bool = False
+) -> TlsResult:
     ctx = ssl.create_default_context(cafile=ca_bundle)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     start = time.perf_counter()
     try:
         with (
-            socket.create_connection((host, port), timeout=timeout) as sock,
+            netguard.create_connection(host, port, timeout, public_only) as sock,
             ctx.wrap_socket(sock, server_hostname=host) as tls,
         ):
             return tls_result_from(tls, started=start, port=port)
+    except netguard.BlockedTargetError as exc:
+        return TlsResult(False, port=port, error=str(exc), error_kind="blocked")
     except Exception as exc:  # noqa: BLE001
         return tls_result_from(exc, port=port)

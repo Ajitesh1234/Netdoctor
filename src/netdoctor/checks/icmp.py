@@ -66,6 +66,7 @@ def check_icmp(ipv4_address: str, count: int, timeout: float) -> IcmpResult:
     try:
         proc = subprocess.run(  # nosec B603 - argv list, never a shell; the address is a validated IP literal
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=count * timeout + 5,

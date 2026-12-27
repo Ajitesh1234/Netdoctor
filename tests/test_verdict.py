@@ -132,3 +132,9 @@ def test_reference_sites_can_be_switched_off(monkeypatch, cfg):
 def test_private_targets_are_never_compared_with_public_sites(monkeypatch):
     _, called = _run(monkeypatch, Config(icmp=False), ["10.1.2.3"], alive=False)
     assert "1.1.1.1:443" not in called
+
+
+def test_a_name_that_does_not_exist_is_not_described_as_a_broken_website():
+    v = judged(dns=dns_fail("nxdomain", [PUBLIC_NX]))
+    assert v.headline == "This address does not exist."
+    assert "spelling" in v.advice.lower()
