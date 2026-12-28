@@ -5,6 +5,7 @@ import errno
 import http.client
 import socket
 import ssl
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from typing import TypeVar
@@ -77,6 +78,23 @@ def deadline(sock: socket.socket | None, seconds: float) -> Iterator[None]:
         timer.cancel()
     if fired.is_set():  # the cut can look like a normal end of reply
         raise TimeoutError(f"the server took more than {seconds:g}s to answer")
+
+
+# Windows sends the connection request again after it is refused, so a closed port takes about 2 seconds
+# to say so. Giving up sooner would report a closed port as "filtered".
+WINDOWS_MIN_CONNECT_SECONDS = 3.0
+
+
+def connect_tcp(address: tuple[str, int], timeout: float | None) -> socket.socket:
+    """:func:`socket.create_connection` that waits long enough to hear a refusal on Windows.
+
+    Only the wait for the connection is stretched; the socket keeps ``timeout`` for everything after it.
+    """
+    if sys.platform != "win32" or timeout is None or timeout >= WINDOWS_MIN_CONNECT_SECONDS:
+        return socket.create_connection(address, timeout=timeout)
+    sock = socket.create_connection(address, timeout=WINDOWS_MIN_CONNECT_SECONDS)
+    sock.settimeout(timeout)
+    return sock
 
 
 def classify_exception(exc: BaseException) -> str:

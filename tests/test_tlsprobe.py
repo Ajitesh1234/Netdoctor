@@ -29,9 +29,20 @@ def details(items):
 
 
 # ------------------------------------------------------------------ a scripted server
+def read_exactly(conn, count):
+    """``MSG_WAITALL`` would do this, but Windows refuses it on a socket with a timeout."""
+    data = b""
+    while len(data) < count:
+        part = conn.recv(count - len(data))
+        if not part:
+            break
+        data += part
+    return data
+
+
 def read_hello(conn):
-    header = conn.recv(5, socket.MSG_WAITALL)
-    body = conn.recv(struct.unpack("!H", header[3:])[0], socket.MSG_WAITALL)
+    header = read_exactly(conn, 5)
+    body = read_exactly(conn, struct.unpack("!H", header[3:])[0])
     version = struct.unpack("!H", body[4:6])[0]
     at = 39 + body[38]
     n = struct.unpack("!H", body[at : at + 2])[0]

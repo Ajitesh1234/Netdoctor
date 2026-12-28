@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin, urlsplit
 
 from . import netguard, records, tlsprobe, x509
-from .checks.util import classify_exception, classify_gaierror, deadline
+from .checks.util import classify_exception, classify_gaierror, connect_tcp, deadline
 from .config import Config
 from .models import AuditItem, HttpResult, PortResult, TargetReport
 from .target import Target, is_local_name
@@ -77,7 +77,7 @@ def parse_ports(spec: str) -> tuple[int, ...]:
 
 def _port_state(address: str, port: int, timeout: float) -> PortResult:
     try:
-        with socket.create_connection((address, port), timeout=timeout):
+        with connect_tcp((address, port), timeout):
             state = "open"
     except OSError as exc:
         state = "closed" if classify_exception(exc) == "refused" else "filtered"

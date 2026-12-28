@@ -4,6 +4,14 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 and the project follows [Semantic Versioning](https://semver.org/). JSON output is versioned separately
 via `schema_version`.
 
+## [1.4.1] - 2026-12-28
+
+### Fixed
+- **Windows:** with a timeout of about 2 seconds or less, a closed port was reported as `filtered` (and a server
+  that was switched off as timing out). Windows takes about 2 seconds to report a refusal, so NetDoctor now waits
+  at least 3 seconds for a connection there.
+- CI: the tests now run on Windows and macOS, and Python 3.9 on Linux uses Ubuntu 24.04.
+
 ## [1.4.0] - 2026-12-28
 
 ### Added

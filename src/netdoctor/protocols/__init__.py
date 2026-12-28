@@ -11,7 +11,7 @@ import ssl
 import time
 from struct import error as struct_error
 
-from ..checks.util import classify_exception, ms, short_error
+from ..checks.util import classify_exception, connect_tcp, ms, short_error
 from ..models import ServiceResult
 from . import data, mail, remote, udp
 from .base import Outcome, ProbeError, Protocol, Session
@@ -86,7 +86,7 @@ def _probe_tcp(
 ) -> ServiceResult:
     started = time.perf_counter()
     try:
-        sock = socket.create_connection((address, port), timeout=timeout)
+        sock = connect_tcp((address, port), timeout)
     except OSError as exc:
         return _failure(proto, address, port, "connect_" + classify_exception(exc), short_error(exc))
     connect_ms = ms(time.perf_counter() - started)

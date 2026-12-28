@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import socket
 import statistics
 import time
 
 from ..models import TcpResult
-from .util import classify_exception, ms, short_error
+from .util import classify_exception, connect_tcp, ms, short_error
 
 # Extra delay (ms) a resent SYN adds: the initial retransmission timer is 1 s and doubles (1, 3, 7 s).
 _RESEND_WINDOWS_MS = ((900.0, 1500.0), (2900.0, 3500.0), (6900.0, 7500.0))
@@ -34,7 +33,7 @@ def probe(address: str, port: int, samples: int, timeout: float) -> TcpResult:
     for i in range(samples):
         start = time.perf_counter()
         try:
-            with socket.create_connection((address, port), timeout=timeout):
+            with connect_tcp((address, port), timeout):
                 times.append(ms(time.perf_counter() - start))
         except Exception as exc:  # noqa: BLE001
             last_exc = exc

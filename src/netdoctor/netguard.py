@@ -13,6 +13,8 @@ import ipaddress
 import socket
 import ssl
 
+from .checks.util import connect_tcp
+
 _NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 # reachable only from inside, although Python calls them global
 _INTERNAL = (
@@ -57,11 +59,11 @@ def resolve_public(host: str, port: int) -> list[str]:
 def create_connection(host: str, port: int, timeout: float | None, public_only: bool = False) -> socket.socket:
     """:func:`socket.create_connection` that can be limited to public addresses."""
     if not public_only:
-        return socket.create_connection((host, port), timeout=timeout)
+        return connect_tcp((host, port), timeout)
     last: OSError | None = None
     for address in resolve_public(host, port)[:4]:
         try:
-            return socket.create_connection((address, port), timeout=timeout)
+            return connect_tcp((address, port), timeout)
         except OSError as exc:
             last = exc
     raise last or OSError("no addresses to connect to")

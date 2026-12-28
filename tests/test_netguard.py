@@ -90,7 +90,16 @@ def test_the_guarded_connect_checks_the_name_it_is_given():
 def test_a_redirect_to_a_private_address_is_not_followed(monkeypatch):
     # treat 127.0.0.1 as "the public site" and 127.0.0.2 as "inside the network"
     monkeypatch.setattr(netguard, "is_public", lambda a: a == "127.0.0.1")
-    with listener("127.0.0.2") as (inside, hits):
+    # Watch for the connection attempt itself: a Mac has no 127.0.0.2 to listen on.
+    tried: list[str] = []
+    connect = socket.socket.connect
+
+    def spy(sock, address):
+        tried.append(address[0])
+        return connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", spy)
+    with listener() as (inside, hits):
 
         class Redirect(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -110,6 +119,8 @@ def test_a_redirect_to_a_private_address_is_not_followed(monkeypatch):
         finally:
             srv.shutdown()
             srv.server_close()
+    assert "127.0.0.1" in tried  # the watch works
+    assert "127.0.0.2" not in tried
     assert hits == []
     assert "HTTP_PRIVATE_REDIRECT" in [f.code for f in report.findings]
     assert report.verdict is not None and "private" in report.verdict.evidence[0]

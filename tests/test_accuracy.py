@@ -83,7 +83,7 @@ def _probe_with_delays(monkeypatch, delays):
         clock["now"] += next(waits)
         return contextlib.nullcontext()
 
-    monkeypatch.setattr(tcp_check.socket, "create_connection", fake_connect)
+    monkeypatch.setattr(socket, "create_connection", fake_connect)
     monkeypatch.setattr(tcp_check.time, "perf_counter", lambda: clock["now"])
     monkeypatch.setattr(tcp_check.time, "sleep", lambda s: None)
     return tcp_check.probe(V4, 443, len(delays), 5)

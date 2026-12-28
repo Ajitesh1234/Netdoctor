@@ -417,7 +417,7 @@ Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter
 
 ```json
 {
-  "tool_version": "1.4.0",
+  "tool_version": "1.4.1",
   "generated_at": "2026-10-22T09:30:00Z",
   "reports": [
     {
