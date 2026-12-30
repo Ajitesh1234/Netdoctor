@@ -5,6 +5,9 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass
 
+from .netguard import Limits
+from .scope import Scope
+
 
 def split_endpoint(endpoint: str) -> tuple[str, int]:
     """``"1.1.1.1:443"`` or ``"[2606:4700::1111]:443"`` -> ``(address, port)``. IP literals only."""
@@ -49,6 +52,12 @@ class Config:
     """Refuse private and local addresses. Turn on when the target comes from someone else."""
     doh_servers: tuple[str, ...] = ()
     """RFC 8484 DNS-over-HTTPS endpoints (https:// URLs) for an encrypted cross-check."""
+    scope: Scope | None = None
+    """Only contact hosts allowed by this scope file (``Scope.load(path)``). Implies ``third_party=False``."""
+    third_party: bool = True
+    """``False`` contacts nobody but the targets and the system's own DNS: no public resolvers or reference sites."""
+    target_host: str = ""
+    """Set for each check by the runner, so that redirects cannot lead to a third party."""
 
     # --- diagnosis thresholds ---------------------------------------------
     latency_warn_ms: float = 250.0
@@ -57,7 +66,17 @@ class Config:
     dns_warn_ms: float = 500.0
     cert_expiry_warn_days: int = 14
 
+    @property
+    def limits(self) -> Limits:
+        return Limits(self.public_only, self.scope, self.target_host, self.third_party)
+
     def __post_init__(self) -> None:
+        if self.scope is not None:
+            object.__setattr__(self, "third_party", False)
+        if not self.third_party:
+            object.__setattr__(self, "dns_compare", False)
+            object.__setattr__(self, "reference", ())
+            object.__setattr__(self, "doh_servers", ())
         if self.timeout <= 0:
             raise ValueError("timeout must be > 0")
         if not 1 <= self.samples <= 50:

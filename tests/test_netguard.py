@@ -83,7 +83,7 @@ def test_private_targets_still_work_without_the_setting():
 
 def test_the_guarded_connect_checks_the_name_it_is_given():
     with listener() as (port, hits), pytest.raises(netguard.BlockedTargetError):
-        netguard.create_connection("localhost", port, 1.0, public_only=True)
+        netguard.create_connection("localhost", port, 1.0, netguard.Limits(public_only=True))
     assert hits == []
 
 

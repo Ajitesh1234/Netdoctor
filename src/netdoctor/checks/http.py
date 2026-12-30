@@ -31,13 +31,13 @@ def _format_url(scheme: str, host: str, port: int, path: str) -> str:
 
 
 def _request(
-    scheme: str, host: str, port: int, path: str, timeout: float, ca_bundle: str | None, public_only: bool
+    scheme: str, host: str, port: int, path: str, timeout: float, ca_bundle: str | None, limits: netguard.Limits
 ) -> tuple[HttpHop, str | None]:
     ctx = None
     if scheme == "https":
         ctx = ssl.create_default_context(cafile=ca_bundle)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    conn = netguard.http_connection(host, port, timeout, ctx, public_only)
+    conn = netguard.http_connection(host, port, timeout, ctx, limits)
     try:
         t0 = time.perf_counter()
         conn.connect()
@@ -75,9 +75,9 @@ def fetch(scheme: str, host: str, port: int, path: str, cfg: Config) -> HttpResu
             return _fail(hops, started, "redirect loop detected", "redirect_loop", cur[0])
         seen.add(url)
         try:
-            hop, location = _request(*cur, cfg.timeout, cfg.ca_bundle, cfg.public_only)
+            hop, location = _request(*cur, cfg.timeout, cfg.ca_bundle, cfg.limits)
         except Exception as exc:  # noqa: BLE001
-            kind = "blocked" if isinstance(exc, netguard.BlockedTargetError) else classify_exception(exc)
+            kind = netguard.blocked_kind(exc) or classify_exception(exc)
             failed = _fail(hops, started, short_error(exc), kind, cur[0])
             failed.final_url = url
             return failed
@@ -134,7 +134,7 @@ def check_http(target: Target, cfg: Config) -> HttpResult:
 
     https = fetch("https", target.host, target.default_port("https"), target.path, cfg)
     # Certificate errors mean TLS *works*; falling back to HTTP would hide a real problem.
-    if https.ok or https.error_kind in (*CERT_ERROR_KINDS, "blocked"):
+    if https.ok or https.error_kind in (*CERT_ERROR_KINDS, "blocked", "out_of_scope", "third_party"):
         return https
     http_port = target.port if target.port and target.port != 443 else 80
     plain = fetch("http", target.host, http_port, target.path, cfg)

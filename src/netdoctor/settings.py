@@ -21,12 +21,14 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .scope import Scope
 from .security import parse_ports
+from .target import read_target_list
 
 log = logging.getLogger(__name__)
 
 MAX_CONFIG_BYTES = 1_048_576
-FORMATS = ("text", "simple", "markdown", "json", "html", "prometheus", "sarif")
+FORMATS = ("text", "simple", "markdown", "json", "html", "prometheus", "sarif", "jsonl")
 WATCH_FORMATS = ("text", "json")
 WATCH_ONLY = frozenset(
     {
@@ -49,6 +51,9 @@ class SettingsError(ValueError):
 @dataclass
 class Settings:
     targets: list[str] = field(default_factory=list)
+    scope_file: str | None = None
+    third_party: bool = True
+    activity_log: str | None = None
     # output
     format: str = "text"
     out: str | None = None
@@ -104,8 +109,19 @@ class Settings:
     """Names of settings given as command-line flags (a config file may legitimately hold watch-only
     keys for a shared one-shot/watch setup, but a stray ``--interval`` flag is a mistake)."""
 
+    def _scope(self) -> Scope | None:
+        """Read the scope file once: a pipe cannot be read twice, and it must not change mid-run."""
+        if self.scope_file is None:
+            return None
+        loaded = self.__dict__.get("_loaded_scope")
+        if loaded is None or loaded.source != self.scope_file:
+            loaded = self.__dict__["_loaded_scope"] = Scope.load(self.scope_file)
+        return loaded
+
     def to_config(self) -> Config:
         return Config(
+            scope=self._scope(),
+            third_party=self.third_party,
             timeout=self.timeout,
             samples=self.samples,
             workers=self.workers,
@@ -350,7 +366,9 @@ def apply_args(settings: Settings, args: Any) -> None:
             settings.cli_explicit.add(attr)
 
     cli_targets = [*(args.targets or []), *(args.sites or [])]
-    if cli_targets:
+    if args.targets_file is not None:  # an empty list means nothing to check, not "use the config file's targets"
+        settings.targets = [*cli_targets, *read_target_list(args.targets_file)]
+    elif cli_targets:
         settings.targets = cli_targets
     if args.json:
         put("format", "json")
@@ -363,6 +381,9 @@ def apply_args(settings: Settings, args: Any) -> None:
         put(attr, getattr(args, attr, None))
     put("ports", args.ports)
     put("audit", True if args.audit else None)
+    put("scope_file", args.scope)
+    put("third_party", False if args.no_third_party else None)
+    put("activity_log", args.activity_log)
     put("reference", args.reference)
     if args.simple and not args.json:
         put("format", "simple")

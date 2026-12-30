@@ -44,7 +44,7 @@ See [`examples/netdoctor.toml`](../examples/netdoctor.toml) for a complete annot
 
 | Key | Type | Default | CLI flag | Description |
 | --- | --- | --- | --- | --- |
-| `format` | one of `text`, `simple`, `markdown`, `json`, `html`, `prometheus`, `sarif` | `text` | `-f / --format, --json, -s` | Report format; `simple` is a short plain-language answer. Watch mode supports `text` and `json` (JSON Lines). |
+| `format` | one of `text`, `simple`, `markdown`, `json`, `html`, `prometheus`, `sarif`, `jsonl` | `text` | `-f / --format, --json, -s` | Report format; `simple` is a short plain-language answer. Watch mode supports `text` and `json` (JSON Lines). |
 | `color` | one of `auto`, `always`, `never` | `auto` | `--color` | ANSI colour in text output (`NO_COLOR` is honoured). |
 | `ascii` | boolean | `false` | `--ascii` | ASCII symbols instead of Unicode. |
 | `file` | string | *(unset)* | `-o / --out` | Write the report here (atomically; appended in watch mode). Relative paths resolve against the config file. |

@@ -21,11 +21,12 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, BinaryIO
 
-from . import __version__, api
+from . import __version__, activity, api
 from .config import Config
 from .models import ConnectionReport, TargetReport, to_plain
-from .netguard import BlockedTargetError
+from .netguard import BlockedTargetError, OutOfScopeError
 from .report import check_lines
+from .scope import Scope
 from .target import TargetError
 
 log = logging.getLogger(__name__)
@@ -240,7 +241,11 @@ class Server:
     def _scan(self, arguments: dict[str, str]) -> dict[str, Any]:
         host = arguments["host"]
         results = api.scan_ports(
-            host, arguments.get("ports", "common"), self.config.timeout, public_only=self.config.public_only
+            host,
+            arguments.get("ports", "common"),
+            self.config.timeout,
+            public_only=self.config.public_only,
+            scope=self.config.scope,
         )
         return {
             "host": host,
@@ -331,6 +336,8 @@ class Server:
             data = self._runners[tool["name"]](arguments)
         except _ToolError as exc:
             return _failed(str(exc))
+        except OutOfScopeError as exc:
+            return _failed(f"{exc}. The person running this server decides the scope.")
         except BlockedTargetError as exc:
             return _failed(f"{exc}. The person running this server can allow it with --allow-private.")
         except (TargetError, ValueError) as exc:
@@ -454,6 +461,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=5.0, help="seconds per network operation (default 5)")
     parser.add_argument("--calls-per-minute", type=_count, default=30, help="rate limit; 0 turns it off (default 30)")
     parser.add_argument("--ca-bundle", help="PEM file of trusted certificate authorities")
+    parser.add_argument("--scope", metavar="FILE", help="only contact hosts listed in FILE; implies --no-dns-compare")
+    parser.add_argument("--activity-log", metavar="FILE", help="append a record of every connection to FILE")
     parser.add_argument("--version", action="version", version=f"netdoctor-mcp {__version__}")
     return parser
 
@@ -469,8 +478,12 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             dns_compare=not args.no_dns_compare,
             ca_bundle=args.ca_bundle,
+            scope=Scope.load(args.scope) if args.scope is not None else None,
         )
-    except ValueError as exc:
+        if args.activity_log is not None:
+            activity.start(args.activity_log)
+            activity.note("start", tool_version=__version__, scope=args.scope)
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
     out = sys.stdout.buffer
     sys.stdout = sys.stderr  # nothing but protocol messages may reach the agent

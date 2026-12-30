@@ -12,7 +12,8 @@ import json
 import re
 from typing import Any
 
-from .models import SessionReport, Severity, TargetReport, to_plain
+from . import standards
+from .models import AuditItem, SessionReport, Severity, TargetReport, to_plain
 
 SCHEMA_URI = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 _HOMEPAGE = "https://github.com/Ajitesh1234/Netdoctor"
@@ -59,10 +60,21 @@ def render_sarif(session: SessionReport) -> str:
     changes: list[dict[str, Any]] = []
 
     def add(
-        rep: TargetReport, rule: str, level: str, message: str, help_text: str, change_key: tuple[str, str]
+        rep: TargetReport,
+        rule: str,
+        level: str,
+        message: str,
+        help_text: str,
+        change_key: tuple[str, str],
+        item: AuditItem | None = None,
     ) -> None:
+        references = item.references if item else []
         if rule not in rules:
             rules[rule] = {"id": rule, "shortDescription": {"text": f"NetDoctor: {rule}"}}
+            if references:
+                rules[rule]["helpUri"] = standards.url(references[0])
+                links = "; ".join(f"{r} ({standards.url(r)})" for r in references)
+                help_text = f"{help_text} Standards: {links}".strip()
             if help_text:
                 rules[rule]["help"] = {"text": _escape(help_text)}
         found = next((c for c in rep.changes or [] if (c.kind, c.id) == change_key), None)
@@ -70,7 +82,10 @@ def render_sarif(session: SessionReport) -> str:
         section = "audit" if change_key[0] == "check" else "findings"
         if rep.changes is not None and section in rep.compared:
             state = "unchanged" if found is None else "new" if found.before is None else "updated"
-        results.append(_result(rep, rule, level, message, state))
+        result = _result(rep, rule, level, message, state)
+        if item:
+            result["properties"] = {"evidence": item.evidence, "references": references}
+        results.append(result)
 
     for rep in session.reports:
         for f in rep.findings:
@@ -81,7 +96,7 @@ def render_sarif(session: SessionReport) -> str:
             text = item.title + (f": {item.detail}" if item.detail else "")
             if item.grade in _GRADE_LEVEL:
                 text += f" Fix: {item.fix}" if item.fix else ""
-                add(rep, f"audit/{item.id}", _GRADE_LEVEL[item.grade], text, item.fix, ("check", item.id))
+                add(rep, f"audit/{item.id}", _GRADE_LEVEL[item.grade], text, item.fix, ("check", item.id), item)
             elif item.grade == "unknown":
                 note = f"{rep.target}: not tested: {item.id}: {text}"
                 notes.append({"level": "note", "message": {"text": _escape(note)}})

@@ -9,16 +9,20 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any, TextIO
+from urllib.parse import urlsplit
 
-from . import __version__, baseline, local, protocols, report
+from . import __version__, activity, baseline, local, protocols, report
+from .config import Config
 from .fsutil import atomic_write_text, open_private
 from .htmlreport import render_html
 from .logsetup import setup_logging
 from .metrics import MetricsServer, render_prometheus
-from .models import Culprit, SessionReport, Severity, Status, to_plain
-from .notify import WebhookConfig, WebhookNotifier, redact_url
-from .runner import run
+from .models import Culprit, SessionReport, Severity, Status, TargetReport, to_plain
+from .netguard import BlockedTargetError
+from .notify import NotifyError, WebhookConfig, WebhookNotifier, redact_url, resolve_destination
+from .runner import admit_all, run
 from .sarif import render_sarif
 from .settings import (
     DEFAULT_METRICS_TOKEN_ENV,
@@ -57,6 +61,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "targets", nargs="*", metavar="TARGET", help="host, host:port or URL (http, https, ssh, smtp, ntp, ...)"
     )
+    p.add_argument(
+        "-iL",
+        "--targets-file",
+        metavar="FILE",
+        help="also check the targets listed in FILE, one per line ('-' reads standard input)",
+    )
+    safety = p.add_argument_group("engagements", "stay inside what you are allowed to test, and keep a record")
+    safety.add_argument(
+        "--scope",
+        metavar="FILE",
+        help="only contact hosts listed in FILE (names, *.domain, addresses, networks; '!' excludes); "
+        "implies --no-third-party",
+    )
+    safety.add_argument(
+        "--no-third-party",
+        action="store_true",
+        help="contact only the targets and the system's DNS: no public resolvers or reference sites",
+    )
+    safety.add_argument("--activity-log", metavar="FILE", help="append a record of every connection to FILE")
     p.add_argument("-s", "--simple", action="store_true", help="short plain-language answer")
     p.add_argument("--check-internet", action="store_true", help="check this computer's own internet connection")
     p.add_argument("--list-protocols", action="store_true", help="list the protocols that can be checked and exit")
@@ -221,6 +244,15 @@ def validate_settings(settings: Settings, *, need_targets: bool = True) -> None:
     """Cross-field validation. Raises SettingsError/TargetError/ValueError before any network traffic."""
     if need_targets:
         parse_targets(settings.targets)
+    if settings.scope_file is not None or not settings.third_party:
+        which = "--scope" if settings.scope_file is not None else "--no-third-party"
+        if not need_targets:
+            raise SettingsError(f"--check-internet works by contacting other servers; it cannot be used with {which}")
+        asked = settings.cli_explicit & {"dns_compare", "reference"}
+        if settings.doh_servers or any(getattr(settings, name) for name in asked):
+            raise SettingsError(f"--dns-compare, --reference and --doh contact third parties; not with {which}")
+        if settings.webhook_url and settings.scope_file is None:  # with a scope, its host is checked against it
+            raise SettingsError("--webhook contacts a third party; not with --no-third-party")
     parse_mode(settings.out_mode)
     if settings.ca_bundle and not os.path.isfile(settings.ca_bundle):
         raise SettingsError(f"ca_bundle file not found: {settings.ca_bundle}")
@@ -253,8 +285,8 @@ def _check_internet(s: Settings) -> int:
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return EXIT_INTERRUPTED
-    if s.format == "json":
-        text = json.dumps(to_plain(result), indent=2) + "\n"
+    if s.format in ("json", "jsonl"):
+        text = json.dumps(to_plain(result), indent=2 if s.format == "json" else None) + "\n"
     elif s.format == "simple":
         text = report.explain_connection(result) + "\n"
     else:
@@ -284,6 +316,14 @@ def _ask(settings: Settings) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    finally:
+        activity.note("end")
+        activity.stop()
+
+
+def _main(argv: Sequence[str] | None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.list_protocols:
@@ -317,6 +357,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             setup_logging(settings.verbose, settings.log_format, settings.log_file)
         except OSError as exc:
             raise SettingsError(f"cannot open log file {settings.log_file}: {exc}") from exc
+        if settings.activity_log is not None and not args.print_config:
+            try:
+                activity.start(settings.activity_log)
+            except OSError as exc:
+                raise SettingsError(f"cannot open activity log {settings.activity_log}: {exc}") from exc
+            named = [activity.without_secrets(t) for t in settings.targets]
+            activity.note("start", tool_version=__version__, targets=named, scope=settings.scope_file)
+        if settings.scope_file is not None and not args.print_config:  # refuse before anything is sent anywhere
+            cfg = settings.to_config()
+            admit_all(parse_targets(settings.targets), cfg)
+            if settings.watch and settings.webhook_url:
+                _admit_webhook(resolve_env_ref(settings.webhook_url), cfg)
     except (SettingsError, TargetError, ValueError, OSError) as exc:
         print(f"netdoctor: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -330,6 +382,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if settings.watch:
             return _watch(settings)
         return _one_shot(settings, old, args.fail_on)
+    except BlockedTargetError as exc:  # a name moved out of scope after the check at the start
+        print(f"netdoctor: error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     except BrokenPipeError:  # `netdoctor ... | head`: exit quietly instead of printing a traceback
         _silence_stdout()
         return EXIT_PIPE
@@ -341,6 +396,8 @@ def _render(session: SessionReport, s: Settings) -> str:
         return "\n\n".join(report.explain_report(r) for r in session.reports) + "\n"
     if s.format == "json":
         return report.render_json(session) + "\n"
+    if s.format == "jsonl":
+        return "".join(report.render_json_line(r, session.tool_version) for r in session.reports)
     if s.format == "markdown":
         return report.render_markdown(session)
     if s.format == "html":
@@ -394,13 +451,25 @@ def _tripped(session: SessionReport, level: str, incomplete: bool) -> bool:
 
 
 def _one_shot(s: Settings, old: dict[str, dict[str, Any]] | None = None, fail_on: str | None = None) -> int:
+    stream = s.format == "jsonl" and not s.out
+    incomplete = False
+
+    def finished(rep: TargetReport) -> None:
+        nonlocal incomplete
+        if old is not None:
+            single = SessionReport(__version__, "", [rep])
+            incomplete = _compare(single, old, s.format) or incomplete
+        _write_stdout(report.render_json_line(rep, __version__))
+        sys.stdout.flush()
+
     try:
-        session = run(s.targets, s.to_config())
+        session = run(s.targets, s.to_config(), finished if stream else None)
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return EXIT_INTERRUPTED
-    incomplete = _compare(session, old, s.format) if old is not None else False
-    text = _render(session, s)
+    if not stream:
+        incomplete = _compare(session, old, s.format) if old is not None else False
+    text = "" if stream else _render(session, s)
     if s.out:
         try:
             atomic_write_text(s.out, text, mode=parse_mode(s.out_mode))
@@ -408,7 +477,7 @@ def _one_shot(s: Settings, old: dict[str, dict[str, Any]] | None = None, fail_on
             print(f"netdoctor: error: cannot write {s.out}: {exc}", file=sys.stderr)
             return EXIT_USAGE
         print(f"Report written to {s.out}", file=sys.stderr)
-    else:
+    elif not stream:  # streamed lines are already out
         _write_stdout(text)
     if not fail_on:
         return _EXIT_FOR[session.worst_status]
@@ -441,6 +510,15 @@ def _install_sigterm(flag: list[bool]) -> Callable[[], None]:
     return restore
 
 
+def _admit_webhook(url: str, cfg: Config) -> None:
+    """With a scope, a webhook may only go to a host inside it. Checked again at every delivery."""
+    host = urlsplit(url).hostname or ""
+    try:
+        resolve_destination(host, 443, allow_private=True, timeout=cfg.timeout, scope=cfg.scope)
+    except NotifyError as exc:
+        raise SettingsError(f"--webhook: {exc}") from exc
+
+
 def _build_notifier(s: Settings) -> WebhookNotifier | None:
     if not s.webhook_url:
         return None
@@ -452,6 +530,7 @@ def _build_notifier(s: Settings) -> WebhookNotifier | None:
         allow_private=s.webhook_allow_private,
         allow_http=s.webhook_allow_http,
         include_report=s.webhook_include_report,
+        scope=s.to_config().scope,
         ca_bundle=s.ca_bundle,
     )
     return WebhookNotifier(cfg)
@@ -549,7 +628,9 @@ def _watch_loop(
     terminated: list[bool] = []
     restore_sigterm = _install_sigterm(terminated)
     try:
-        last = watcher.loop(emit, max_runs=s.max_runs, runner=run)
+        # The batch was checked against the scope at startup; a target that leaves it later must not cost the rest.
+        cycle = partial(run, admit=False) if watcher.cfg.scope else run
+        last = watcher.loop(emit, max_runs=s.max_runs, runner=cycle)
     except KeyboardInterrupt:
         interrupted = True
     except BrokenPipeError:  # e.g. `netdoctor --watch ... | head`

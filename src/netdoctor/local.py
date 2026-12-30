@@ -94,6 +94,8 @@ def check_internet(
     time_server: str | None = DEFAULT_TIME_SERVER,
 ) -> ConnectionReport:
     """Check this computer's connection. Contacts the reference sites and the endpoints above."""
+    if cfg is not None and not cfg.third_party:
+        raise ValueError("this check works by contacting other servers: not with a scope or third_party=False")
     cfg = cfg or Config()
     if not cfg.dns_compare:  # the privacy switch: no third party is contacted
         cfg = replace(cfg, reference=())

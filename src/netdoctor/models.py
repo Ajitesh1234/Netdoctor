@@ -7,6 +7,8 @@ import enum
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import standards
+
 SCHEMA_VERSION = 1
 
 
@@ -180,6 +182,14 @@ class AuditItem:
     title: str
     detail: str = ""
     fix: str = ""
+    evidence: str = ""
+    """What was actually observed; empty when nothing could be."""
+    references: list[str] = field(default_factory=list)
+    """The published standards the grade is measured against."""
+
+    def __post_init__(self) -> None:
+        if not self.references:
+            self.references = standards.references(self.id)
 
 
 @dataclass

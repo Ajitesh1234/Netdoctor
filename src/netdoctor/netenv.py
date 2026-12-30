@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import socket
 
+from .activity import unrecorded
+
 _PROBE_ADDRESS = {socket.AF_INET: "1.1.1.1", socket.AF_INET6: "2606:4700:4700::1111"}
 
 
@@ -13,7 +15,7 @@ def has_route(family: socket.AddressFamily) -> bool:
     ``connect`` on a UDP socket only asks the kernel to choose a route; **no packet is sent**.
     """
     try:
-        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        with unrecorded(), socket.socket(family, socket.SOCK_DGRAM) as sock:
             sock.connect((_PROBE_ADDRESS[family], 53))
     except OSError:
         return False

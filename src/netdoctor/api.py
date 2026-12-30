@@ -17,6 +17,7 @@ from . import local, netguard, protocols, runner, security
 from .config import Config
 from .models import ConnectionReport, PortResult, TargetReport
 from .protocols.base import Protocol
+from .scope import Scope
 from .target import Target, parse_target
 
 
@@ -52,13 +53,19 @@ def check_internet(cfg: Config | None = None, **options: Any) -> ConnectionRepor
 
 
 def scan_ports(
-    host: str, ports: str | Iterable[int] = "common", timeout: float = 3.0, *, public_only: bool = False
+    host: str,
+    ports: str | Iterable[int] = "common",
+    timeout: float = 3.0,
+    *,
+    public_only: bool = False,
+    scope: Scope | None = None,
 ) -> list[PortResult]:
     """Which TCP ports accept connections. Only scan hosts you are allowed to test."""
     wanted = security.parse_ports(ports) if isinstance(ports, str) else tuple(ports)
     name = parse_target(host).host
-    if public_only:
-        address = netguard.resolve_public(name, 0)[0]
+    limits = netguard.Limits(public_only, scope)
+    if limits:
+        address = netguard.resolve_allowed(name, 0, limits)[0]
     else:
         address = str(socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)[0][4][0])
     return security.scan_ports(address, wanted, timeout)

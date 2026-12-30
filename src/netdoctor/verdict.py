@@ -35,6 +35,9 @@ _FIXED: dict[str, Judgement] = {
     "IP_FAMILY_BROKEN": (Culprit.PATH, "low"),
     "SOME_ADDRESSES_DOWN": (Culprit.WEBSITE, "medium"),
     "ADDRESS_BECAME_PRIVATE": (Culprit.UNKNOWN, "low"),
+    "ADDRESS_OUT_OF_SCOPE": (Culprit.UNKNOWN, "low"),
+    "REDIRECT_OUT_OF_SCOPE": (Culprit.UNKNOWN, "low"),
+    "REDIRECT_NOT_FOLLOWED": (Culprit.UNKNOWN, "low"),
     "TLS_CERT_EXPIRED": (Culprit.WEBSITE, "high"),
     "TLS_CERT_NOT_YET_VALID": (Culprit.UNKNOWN, "low"),  # most often a wrong clock on this computer
     "TLS_HOSTNAME_MISMATCH": (Culprit.WEBSITE, "high"),

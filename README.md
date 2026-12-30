@@ -69,6 +69,19 @@ netdoctor example.com --audit --json               # everything, machine readabl
 | Web | HTTPS redirect, HSTS, Content-Security-Policy (including inline scripts), other security headers, cookie flags, CORS, HTTP TRACE, `security.txt` |
 | DNS and mail | DNSSEC, CAA, SPF, DMARC, MTA-STS, TLS reporting |
 
+For mail, FTP and PostgreSQL servers the audit first asks the server to switch to TLS (STARTTLS), then runs the same
+TLS and certificate checks:
+
+```bash
+netdoctor smtp://mail.example.com --audit         # also submission://, imap://, pop3://, ftp:// and postgres://
+```
+
+The services that start with TLS (`https`, `smtps`, `imaps`, `pop3s`, `ftps`, `ldaps`, `rediss`, `mqtts`) are audited
+directly. MySQL, LDAP and XMPP upgrades are not supported yet. No user name or password is sent.
+
+Each warning and failure shows the **evidence** (what the server actually did) and the **standard** behind it (NIST,
+RFC or OWASP), so a finding can be checked by someone else. These are pointers for your report, not a certification.
+
 The TLS checks send their own handshake messages, so they can ask about versions and ciphers that the OpenSSL on your
 machine refuses to use. Anything that could not be tested is reported as *not tested*.
 
@@ -86,6 +99,48 @@ A baseline is an ordinary `--json` report. Only what both runs looked at is comp
 that checks less than the baseline fails, including a check that gave a result before and cannot be tested now. With
 `--fail-on warn` or `fail`, checks that could not be tested are counted and printed but do not fail the run, unless part of
 the audit crashed.
+
+## Working inside an agreed scope
+
+For audits where you may touch some machines and no others:
+
+```text
+# scope.txt - one entry per line
+example.com
+*.example.com          # subdomains only, not example.com itself
+192.0.2.0/24
+!backup.example.com    # "!" excludes, and always wins
+!192.0.2.10
+```
+
+```bash
+netdoctor -iL targets.txt --scope scope.txt --activity-log run.log --audit -f jsonl -o results.jsonl
+```
+
+| Option | What it does |
+| --- | --- |
+| `-iL FILE` | reads targets from a file, one per line (`#` starts a comment, `-` reads standard input, at most 500) |
+| `-f jsonl` | one JSON report per line, printed as each target finishes |
+| `--scope FILE` | refuses anything not in the file and turns third-party contact off |
+| `--no-third-party` | contacts only your targets and your system's DNS: no public resolvers, reference sites or webhooks |
+| `--activity-log FILE` | appends a JSON line for each connection, name lookup and command run |
+
+How the scope is applied:
+
+* A target is inside if its **name** is listed, or **every** address it has is in a listed network. If any target is
+  outside, nothing is contacted.
+* Only names you typed or listed are looked up. A server cannot make NetDoctor look up, or visit, a name of its
+  choosing through a redirect.
+* A target that moves out of the scope during a run is reported as not tested; the others carry on.
+* `!name` matches by name only. To keep a machine out however it is reached, exclude its **address** too.
+* With `--no-third-party`, redirects to another host are reported and not followed.
+
+The activity log records what was **attempted**, not what came of it. Logins and query strings are removed from
+targets, but the log still lists your hosts, so keep it private. **Reports** keep each URL as you typed it,
+so leave tokens out of target URLs.
+
+NetDoctor tests and reports. It does not guess passwords or exploit anything, and a scope file does not replace
+written permission from the owner.
 
 ## Use it from an AI agent (MCP)
 
@@ -108,6 +163,7 @@ If the command is not on your PATH, use `"command": "python", "args": ["-m", "ne
 
 An agent can be talked into things by text it reads, so the defaults are cautious:
 
+* `--scope FILE` limits the agent to hosts you list, and `--activity-log FILE` records what it contacted;
 * private, local and cloud-metadata addresses are refused, including ones reached by redirect
   (`--allow-private` turns this off);
 * port scanning is off (`--allow-scan`);
@@ -401,7 +457,7 @@ Every finding has a stable `code` you can match on in automation (a test keeps t
 | Severity | Codes |
 | --- | --- |
 | **critical** | `DNS_NXDOMAIN` `DNS_BLOCKED_LOCALLY` `DNS_UNAVAILABLE` `DNS_FAILED` `TCP_UNREACHABLE` `TCP_HEAVY_LOSS` `TLS_CERT_EXPIRED` `TLS_CERT_NOT_YET_VALID` `TLS_HOSTNAME_MISMATCH` `TLS_SELF_SIGNED` `TLS_CERT_INVALID` `HTTP_SERVER_ERROR` `HTTP_LEGAL_BLOCK` `SERVICE_REFUSED` `SERVICE_WRONG_PROTOCOL` `SERVICE_ERROR` `SERVICE_NO_RESPONSE` `TLS_UNTRUSTED_ISSUER` `TLS_INTERFERENCE` `TLS_HANDSHAKE_FAILED` `HTTP_FAILED` `SERVICE_NO_REPLY` |
-| **warning** | `DNS_SINKHOLE` `DNS_TAMPERING_SUSPECTED` `DNS_SLOW` `TCP_PACKET_LOSS` `TCP_443_UNREACHABLE` `IP_FAMILY_BROKEN` `HIGH_LATENCY` `HIGH_JITTER` `TLS_EXPIRING_SOON` `HTTPS_UNAVAILABLE` `HTTP_FORBIDDEN` `HTTP_NOT_FOUND` `HTTP_RATE_LIMITED` `HTTP_CLIENT_ERROR` `SLOW_RESPONSE` `ICMP_PACKET_LOSS` `SOME_ADDRESSES_DOWN` `HTTP_INSECURE_REDIRECT` `CLOCK_SKEW` `HTTP_PRIVATE_REDIRECT` `ADDRESS_BECAME_PRIVATE` |
+| **warning** | `DNS_SINKHOLE` `DNS_TAMPERING_SUSPECTED` `DNS_SLOW` `TCP_PACKET_LOSS` `TCP_443_UNREACHABLE` `IP_FAMILY_BROKEN` `HIGH_LATENCY` `HIGH_JITTER` `TLS_EXPIRING_SOON` `HTTPS_UNAVAILABLE` `HTTP_FORBIDDEN` `HTTP_NOT_FOUND` `HTTP_RATE_LIMITED` `HTTP_CLIENT_ERROR` `SLOW_RESPONSE` `ICMP_PACKET_LOSS` `SOME_ADDRESSES_DOWN` `HTTP_INSECURE_REDIRECT` `CLOCK_SKEW` `HTTP_PRIVATE_REDIRECT` `ADDRESS_BECAME_PRIVATE` `REDIRECT_OUT_OF_SCOPE` `REDIRECT_NOT_FOLLOWED` `ADDRESS_OUT_OF_SCOPE` |
 | **info** | `DNS_MISMATCH` `DNS_PRIVATE` `TCP_PORT_CLOSED` `HTTP_AUTH_REQUIRED` `HTTP_REDIRECTED` `HTTP_REDIRECT_UNFOLLOWED` `ICMP_BLOCKED` `LOCAL_NO_IPV6` `SERVICE_NO_ENCRYPTION` |
 | **ok** | `ALL_CLEAR` |
 
@@ -417,7 +473,7 @@ Default thresholds (configurable under `[thresholds]`): latency > 250 ms, jitter
 
 ```json
 {
-  "tool_version": "1.4.1",
+  "tool_version": "1.5.0",
   "generated_at": "2026-10-22T09:30:00Z",
   "reports": [
     {
@@ -515,6 +571,8 @@ input, before any traffic is sent.
   - public resolvers `1.1.1.1` and `8.8.8.8`, with the names you check (and with `--audit`, to read DNS records);
   - a TCP connection to the same two addresses, **only when a target has a problem**, to compare (`--no-reference` turns this off);
   - with `--check-internet`: those two addresses, `example.com`, `cloudflare.com`, `connectivitycheck.gstatic.com` and `pool.ntp.org`.
+- `--no-third-party` (and `--scope`) goes further: it also refuses webhooks and redirects to other hosts, and
+  `--check-internet` is not available, because that check works by contacting other servers.
 - `--no-dns-compare` turns **all** direct third-party contact off, DoH included (`--check-internet` then only asks your own
   DNS server about `example.com` and `cloudflare.com`). Single-word and `.local` names are never sent to public resolvers.
 - Page bodies are never downloaded; the `User-Agent` of the web check is `netdoctor/<version>`.
@@ -562,6 +620,8 @@ src/netdoctor/
 ├── verdict.py     whose fault it is
 ├── protocols/     one small probe per protocol
 ├── security.py    security audit and port check       records.py  DNS record lookups
+├── starttls.py    switch mail/FTP/database to TLS     standards.py references for findings
+├── scope.py       what an engagement may touch        activity.py log of what was contacted
 ├── local.py       this computer's own connection      netenv.py   what this machine can reach
 ├── watch.py       continuous monitoring: change detection, flap damping, events
 ├── notify.py      signed, SSRF-safe, non-blocking webhooks

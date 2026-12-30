@@ -6,6 +6,7 @@ import json
 import re
 
 from .models import (
+    SCHEMA_VERSION,
     AuditItem,
     Change,
     ConnectionReport,
@@ -28,6 +29,12 @@ def render_json(session: SessionReport) -> str:
     return json.dumps(to_plain(session), indent=2, ensure_ascii=False)
 
 
+def render_json_line(rep: TargetReport, tool_version: str) -> str:
+    """One report as one line. ASCII only, so that no console or line reader can mangle it."""
+    head = {"schema_version": SCHEMA_VERSION, "tool_version": tool_version}
+    return json.dumps({**head, **to_plain(rep)}, ensure_ascii=True) + "\n"
+
+
 GRADE_SEVERITY = {
     "pass": Severity.OK,
     "info": Severity.INFO,
@@ -44,6 +51,14 @@ def audit_text(item: AuditItem) -> str:
     if item.detail:
         text += f": {item.detail}"
     return text + (f"  -> {item.fix}" if item.fix and item.grade in ("warn", "fail") else "")
+
+
+def proof_lines(item: AuditItem) -> list[str]:
+    """For a problem: what was seen and what it is measured against. Nothing for a passed check."""
+    if item.grade not in ("warn", "fail"):
+        return []
+    lines = [f"evidence: {item.evidence}"] if item.evidence else []
+    return lines + ([f"standard: {'; '.join(item.references)}"] if item.references else [])
 
 
 def ports_text(rep: TargetReport) -> str:
@@ -243,6 +258,7 @@ def render_text(session: SessionReport, *, ascii_only: bool = False, color: bool
             for item in rep.audit:
                 sev = GRADE_SEVERITY[item.grade]
                 out.append(f"    {_paint(icons[sev], sev, color)} {audit_text(item)}")
+                out += [f"        {line}" for line in proof_lines(item)]
         if rep.changes is not None:
             out += ["", f"  {changes_title(rep)}" + (":" if rep.changes else "")]
             out += [f"    {change_text(c)}" for c in rep.changes]
@@ -279,7 +295,9 @@ def render_markdown(session: SessionReport) -> str:
             out += ["", "### Ports", "", _md_escape(ports_text(rep))]
         if rep.audit:
             out += ["", "### Security audit", ""]
-            out += [f"- {_ICONS[GRADE_SEVERITY[i.grade]]} {_md_escape(audit_text(i))}" for i in rep.audit]
+            for i in rep.audit:
+                out.append(f"- {_ICONS[GRADE_SEVERITY[i.grade]]} {_md_escape(audit_text(i))}")
+                out += [f"    - {_md_escape(line)}" for line in proof_lines(i)]
         if rep.changes is not None:
             out += ["", f"### {changes_title(rep)}", ""]
             out += [f"- {_md_escape(change_text(c))}" for c in rep.changes]

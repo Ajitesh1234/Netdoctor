@@ -49,9 +49,15 @@ def load(path: str) -> dict[str, dict[str, Any]]:
             raise ValueError("the file is too large")
         # PowerShell's ">" writes UTF-16
         utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
-        data = json.loads(raw.decode("utf-16" if utf16 else "utf-8-sig"))
+        text = raw.decode("utf-16" if utf16 else "utf-8-sig")
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict) and "target" in data:  # JSON lines with a single report
+                data = {"reports": [data]}
+        except json.JSONDecodeError:  # JSON lines: one report on each
+            data = {"reports": [json.loads(line) for line in text.split("\n") if line.strip()]}
         reports = data.get("reports") if isinstance(data, dict) else None
-        if not isinstance(reports, list) or not all(_valid(r) for r in reports):
+        if not isinstance(reports, list) or not reports or not all(_valid(r) for r in reports):
             raise ValueError("not a NetDoctor JSON report (make one with --json -o FILE)")
         clean(reports)
     except (OSError, ValueError, RecursionError) as exc:

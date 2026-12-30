@@ -66,8 +66,13 @@ Single-label and `.local` names are never sent to public resolvers.
 | T23 | **Prompt injection through server-supplied text** (banners, certificate names, headers) | Control characters are removed and every MCP result is labelled as data from the remote server. This lowers the risk and cannot remove it | `tests/test_mcp_server.py` |
 | T24 | **Hostile certificate or TLS messages** against the hand-written parsers | Bounds-checked; malformed input becomes *unknown* | `tests/test_x509.py`, `tests/test_tlsprobe.py` |
 | T25 | **Hostile baseline file** | Size cap, strict shape check, control characters removed | `tests/test_ci_features.py` |
+| T26 | **Touching a machine outside the agreed scope** (a typo, a redirect, a name that moves) | `--scope` is checked before anything is sent and again for each connection; only typed or listed names are looked up; entries that look like mistyped addresses are refused; webhooks must be inside it too | `tests/test_scope.py`, `tests/test_engagement_review.py` |
+| T27 | **Secrets written into reports or the activity log** | Logins and query strings are removed from logged targets; query strings and session values are removed from header evidence | `tests/test_engagement_review.py` |
 
 ## 4. Known limitations and residual risk
+
+* **The scope and quiet switches control NetDoctor's own connections.** Your system's resolver, proxy or `ping` may
+  contact other servers on their own. The activity log records attempts, not their outcome.
 
 * **Findings are heuristics.** CDN geo-DNS, bot protection and filtered ICMP all have innocent explanations;
   findings are worded accordingly. A diagnosis is evidence, not proof. Do not use a single run as forensic evidence.

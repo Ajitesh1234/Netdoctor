@@ -6,8 +6,10 @@ interpreted as an option by the external ``ping``/``traceroute`` binaries.
 
 from __future__ import annotations
 
+import codecs
 import ipaddress
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -132,6 +134,29 @@ def parse_target(raw: str) -> Target:
     elif scheme is None and port is not None:
         service = protocols.protocol_for_port(port)
     return Target(raw=text, host=host, scheme=scheme, port=port, path=path, is_ip=is_ip, service=service)
+
+
+MAX_LIST_BYTES = 1024 * 1024
+
+
+def read_target_list(path: str) -> list[str]:
+    """Targets from a text file, one per line; ``-`` reads standard input. ``#`` starts a comment."""
+    name = "standard input" if path == "-" else path
+    try:
+        if path == "-":
+            raw = sys.stdin.buffer.read(MAX_LIST_BYTES + 1)
+        else:
+            with open(path, "rb") as fh:
+                raw = fh.read(MAX_LIST_BYTES + 1)
+        if len(raw) > MAX_LIST_BYTES:
+            raise TargetError(f"{name} is too large to be a target list")
+        utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))  # PowerShell's ">"
+        text = raw.decode("utf-16" if utf16 else "utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise TargetError(f"cannot read targets from {name}: {exc}") from exc
+    # a "#" inside a URL is part of it; one that starts a word starts a comment
+    found = (re.sub(r"(^|\s)#.*", "", line).strip() for line in text.splitlines())
+    return [line for line in found if line]
 
 
 def parse_targets(raw: Iterable[str]) -> list[Target]:

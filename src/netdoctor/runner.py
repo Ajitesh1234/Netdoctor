@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import logging
 import platform
@@ -9,11 +10,11 @@ import socket
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from . import __version__, analysis, netenv, netguard, protocols, scrub, security, verdict
+from . import __version__, activity, analysis, netenv, netguard, protocols, scrub, security, verdict
 from .checks import dns as dns_check
 from .checks import http as http_check
 from .checks import icmp as icmp_check
@@ -21,15 +22,17 @@ from .checks import tcp as tcp_check
 from .checks import tls as tls_check
 from .checks import traceroute as trace_check
 from .checks import verify as verify_check
-from .checks.util import short_error
+from .checks.util import run_with_timeout, short_error
 from .config import Config, split_endpoint
 from .models import (
     AuditItem,
+    Finding,
     HttpResult,
     IcmpResult,
     ReferenceResult,
     ServiceResult,
     SessionReport,
+    Severity,
     Status,
     TargetReport,
     TcpResult,
@@ -58,8 +61,42 @@ def _representatives(addresses: list[str], limit: int) -> list[str]:
     return v4[:limit] + v6[:limit]
 
 
-def _allowed(addresses: list[str], cfg: Config) -> list[str]:
-    return [a for a in addresses if netguard.is_public(a)] if cfg.public_only else addresses
+def _resolve(host: str, timeout: float) -> list[str]:
+    try:
+        infos = run_with_timeout(lambda: socket.getaddrinfo(host, None, type=socket.SOCK_STREAM), timeout)
+    except (OSError, UnicodeError):  # TimeoutError is an OSError
+        return []
+    return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+def admit_all(targets: list[Target], cfg: Config) -> None:
+    """With a scope, refuse the whole batch before anything is sent to any of it.
+
+    Only the system resolver is asked (not even that for an excluded name), so that nothing outside the
+    scope is contacted and nobody else learns the names.
+    """
+    scope = cfg.scope
+    if scope is None:
+        return
+    refused: list[str] = []
+    for target in targets:
+        host = target.host
+        if not netguard.Limits(scope=scope, target=host, third_party=False).may_resolve(host):
+            refused.append(host)
+            continue
+        addresses = [host] if target.is_ip else _resolve(host, cfg.timeout)
+        allowed = all(scope.allows(host, a) for a in addresses) if addresses else scope.names(host)
+        if not allowed:  # a listed name that does not resolve is still diagnosed
+            refused.append(host)
+    if refused:
+        for host in refused:
+            activity.note("refused", target=host)
+        names = ", ".join(f"'{h}'" for h in dict.fromkeys(refused))
+        raise netguard.OutOfScopeError(f"not in the scope file, so nothing was contacted: {names}")
+
+
+def _allowed(addresses: list[str], cfg: Config, host: str) -> list[str]:
+    return [a for a in addresses if cfg.limits.permits(host, a)]
 
 
 def _verification_port(target: Target) -> int | None:
@@ -93,21 +130,23 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
     cfg = cfg or Config()
     if isinstance(target, str):
         target = parse_target(target)
+    cfg = dataclasses.replace(cfg, target_host=target.host)
     started = time.perf_counter()
+    admit_all([target], cfg)
     rep = TargetReport(target=target.raw, host=target.host)
     rep.dns = dns_check.check_dns(target, cfg)
 
     if rep.dns.ok:
-        addresses = _allowed(rep.dns.addresses, cfg)
+        addresses = _allowed(rep.dns.addresses, cfg, target.host)
         if len(addresses) != len(rep.dns.addresses):  # one private answer is enough, as in netguard
-            raise netguard.refusal(target.host)
+            raise cfg.limits.refusal(target.host, rep.dns.addresses)
         rep.local_ipv4 = netenv.has_route(socket.AF_INET)
         rep.local_ipv6 = netenv.has_route(socket.AF_INET6)
         tls_port = _verification_port(target)
         if not target.is_ip and tls_port and analysis.dns_disagrees(rep.dns):
             answers = rep.dns.addresses + [a for r in rep.dns.public if r.ok for a in r.addresses]
             usable = [a for a in answers if rep.local_ipv6 or ":" not in a]
-            usable = _allowed(usable, cfg)
+            usable = _allowed(usable, cfg, target.host)
             rep.dns.verified = verify_check.verify_addresses(target.host, usable, tls_port, cfg.timeout, cfg.ca_bundle)
         ipv4 = next((a for a in addresses if ":" not in a), None)
         with ThreadPoolExecutor(max_workers=24, thread_name_prefix="nd-check") as pool:
@@ -117,9 +156,7 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
                 for addr in _representatives(addresses, cfg.max_addresses)
             ]
             tls_fut = (
-                pool.submit(
-                    tls_check.check_tls, target.host, target.tls_port, cfg.timeout, cfg.ca_bundle, cfg.public_only
-                )
+                pool.submit(tls_check.check_tls, target.host, target.tls_port, cfg.timeout, cfg.ca_bundle, cfg.limits)
                 if target.tls_port
                 else None
             )
@@ -164,34 +201,81 @@ def diagnose(target: Target | str, cfg: Config | None = None) -> TargetReport:
     if rep.status is not Status.HEALTHY and _may_compare(rep, cfg):
         rep.reference = _measure_reference(cfg)
     rep.verdict = verdict.decide(rep)
-    addresses = _allowed(rep.dns.addresses, cfg) if rep.dns else []
+    addresses = _allowed(rep.dns.addresses, cfg, target.host) if rep.dns else []
     if cfg.ports and addresses:
         address = next((a for a in addresses if rep.local_ipv6 or ":" not in a), addresses[0])
         rep.ports_address = address
         rep.ports = security.scan_ports(address, cfg.ports, cfg.timeout)
     if addresses and (cfg.audit or rep.ports):
         try:
-            rep.audit = (security.run_audit(target, rep, cfg) if cfg.audit else []) + security.port_items(rep.ports)
+            rep.audit = (security.run_audit(target, rep, cfg) if cfg.audit else []) + security.port_items(
+                rep.ports, rep.ports_address or ""
+            )
         except Exception as exc:
             log.exception("security audit of %s failed", target.raw)
             failed = AuditItem(
                 "error-audit", "audit", "unknown", "The audit could not be completed", type(exc).__name__
             )
-            rep.audit = [failed, *security.port_items(rep.ports)]
+            rep.audit = [failed, *security.port_items(rep.ports, rep.ports_address or "")]
     rep.duration_ms = round((time.perf_counter() - started) * 1000, 1)
     scrub.clean(rep)  # banners, headers and certificate names are chosen by the remote side
     return rep
 
 
-def run(targets: Iterable[str], cfg: Config | None = None) -> SessionReport:
+def _refused(target: Target, exc: netguard.OutOfScopeError) -> TargetReport:
+    """A report for a target that left the scope after the batch was admitted, so the rest is kept."""
+    rep = TargetReport(target=target.raw, host=target.host)
+    rep.status = Status.DEGRADED
+    message = "This target is outside your scope now, so it was not tested."
+    rep.summary = message
+    rep.findings = [
+        Finding(
+            Severity.WARNING, "ADDRESS_OUT_OF_SCOPE", message, "Check what the name points at, and your scope file."
+        )
+    ]
+    rep.audit = [AuditItem("error-scope", "audit", "unknown", "This target was not tested", str(exc))]
+    rep.verdict = verdict.decide(rep)
+    scrub.clean(rep)
+    return rep
+
+
+def _run_one(target: Target, cfg: Config) -> TargetReport:
+    try:
+        return diagnose(target, cfg)
+    except netguard.OutOfScopeError as exc:
+        activity.note("refused", target=target.host)
+        return _refused(target, exc)
+
+
+def run(
+    targets: Iterable[str],
+    cfg: Config | None = None,
+    on_report: Callable[[TargetReport], None] | None = None,
+    *,
+    admit: bool = True,
+) -> SessionReport:
     """Diagnose several targets concurrently, preserving input order.
 
     Raises ``TargetError`` up-front if any target is invalid, before any traffic is sent.
+    ``on_report`` is called, on this thread, with each report as soon as it is finished.
+    With ``cfg.scope``, :class:`~netdoctor.netguard.OutOfScopeError` is raised before anything is contacted.
+    A target that leaves the scope after that gets a report saying so. ``admit=False`` skips the check of the
+    whole batch, for repeated runs: each target is still checked on its own.
     """
     cfg = cfg or Config()
     parsed = parse_targets(targets)
+    if admit:
+        admit_all(parsed, cfg)
     with ThreadPoolExecutor(max_workers=min(cfg.workers, max(1, len(parsed)))) as pool:
-        reports = list(pool.map(lambda t: diagnose(t, cfg), parsed))
+        futures = [pool.submit(_run_one, t, cfg) for t in parsed]
+        try:
+            if on_report is not None:
+                for future in as_completed(futures):
+                    on_report(future.result())
+            reports = [future.result() for future in futures]
+        finally:
+            for future in futures:  # after Ctrl-C or a closed pipe, do not start the rest
+                future.cancel()
     return SessionReport(
         tool_version=__version__,
         generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

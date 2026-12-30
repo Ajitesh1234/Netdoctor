@@ -8,6 +8,7 @@ import socket
 import struct
 from dataclasses import dataclass, field
 
+from . import activity
 from .checks.util import deadline
 
 A, MX, TXT, DS, CAA = 1, 15, 16, 43, 257
@@ -105,6 +106,7 @@ def query(server: str, name: str, rtype: int, timeout: float, port: int = 53) ->
     Raises ``OSError`` or ``ValueError`` when there is no usable reply.
     """
     family = socket.AF_INET6 if ipaddress.ip_address(server).version == 6 else socket.AF_INET
+    activity.note("query", name=name, type=rtype, server=server)
     qid = secrets.randbits(16)
     packet = _build(name, rtype, qid)
     try:

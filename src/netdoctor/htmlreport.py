@@ -16,7 +16,7 @@ from __future__ import annotations
 from html import escape
 
 from .models import Finding, SessionReport, Severity, Status, TargetReport
-from .report import GRADE_SEVERITY, audit_text, check_lines, ports_text, verdict_text
+from .report import GRADE_SEVERITY, audit_text, check_lines, ports_text, proof_lines, verdict_text
 
 _SYMBOL = {Severity.OK: "✔", Severity.INFO: "ℹ", Severity.WARNING: "⚠", Severity.CRITICAL: "✖"}
 _LABEL = {Severity.OK: "OK", Severity.INFO: "Info", Severity.WARNING: "Warning", Severity.CRITICAL: "Critical"}
@@ -89,7 +89,9 @@ def _extras(rep: TargetReport) -> str:
         out += f"<h3>Ports</h3><p>{escape(ports_text(rep))}</p>"
     if rep.audit:
         rows = "".join(
-            f"<li>{_SYMBOL[GRADE_SEVERITY[i.grade]]} {_LABEL[GRADE_SEVERITY[i.grade]]}: {escape(audit_text(i))}</li>"
+            f"<li>{_SYMBOL[GRADE_SEVERITY[i.grade]]} {_LABEL[GRADE_SEVERITY[i.grade]]}: {escape(audit_text(i))}"
+            + "".join(f"<br><small>{escape(line)}</small>" for line in proof_lines(i))
+            + "</li>"
             for i in rep.audit
         )
         out += f'<h3>Security audit</h3><ul class="findings">{rows}</ul>'

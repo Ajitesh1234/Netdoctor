@@ -19,7 +19,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin, urlsplit
 
-from . import netguard, records, tlsprobe, x509
+from . import netguard, protocols, records, standards, starttls, tlsprobe, x509
 from .checks.util import classify_exception, classify_gaierror, connect_tcp, deadline
 from .config import Config
 from .models import AuditItem, HttpResult, PortResult, TargetReport
@@ -56,6 +56,35 @@ def _clip(text: str, limit: int = 500) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
+def _hostport(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+_QUERY = re.compile(r"(?<=[^\s;,])\?[^\s;,\"'<>)]+")  # not SPF's "?all"
+_SESSION = re.compile(r"(?i)\b(jsessionid|phpsessid|sid|session\w*|token|auth\w*|key)=[^\s;,/?#&\"'<>)]+")
+
+
+def _redact(value: str) -> str:
+    """Server text that may carry addresses: what looks like a secret in one is left out."""
+    return _SESSION.sub(r"\1=...", _QUERY.sub("?...", value))
+
+
+def _bare_path(path: str) -> str:
+    """A request path without its query or ``;params``, which can hold a session."""
+    return re.sub(r";[^/]*", "", path.split("?")[0].split("#")[0])
+
+
+def _without_query(url: str) -> str:
+    """A URL safe to copy into a report: query strings, fragments and logins can carry secrets."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "(unreadable address)"
+    host = parts.netloc.rsplit("@", 1)[-1]
+    start = f"{parts.scheme}://{host}" if parts.scheme else f"//{host}" if host else ""
+    return start + _bare_path(parts.path)
+
+
 # --------------------------------------------------------------------------- ports
 def parse_ports(spec: str) -> tuple[int, ...]:
     """``"common"`` or a list such as ``"22,80,8000-8010"`` (at most 1024 ports)."""
@@ -90,7 +119,7 @@ def scan_ports(address: str, ports: list[int] | tuple[int, ...], timeout: float)
         return list(pool.map(lambda p: _port_state(address, p, timeout), ports))
 
 
-def port_items(results: list[PortResult]) -> list[AuditItem]:
+def port_items(results: list[PortResult], address: str = "") -> list[AuditItem]:
     items = []
     for r in results:
         if r.state != "open":
@@ -105,30 +134,48 @@ def port_items(results: list[PortResult]) -> list[AuditItem]:
                         f"Port {r.port} ({r.service}) is open",
                         table[r.port],
                         "Block it with a firewall unless it must be reachable.",
+                        f"TCP connection to {_hostport(address, r.port) if address else f'port {r.port}'} succeeded",
                     )
                 )
     return items
 
 
 # --------------------------------------------------------------------------- TLS versions
-def tls_items(host: str, port: int, timeout: float, public_only: bool = False) -> list[AuditItem]:
+def tls_items(
+    host: str,
+    port: int,
+    timeout: float,
+    limits: netguard.Limits = netguard.UNLIMITED,
+    starttls_protocol: str | None = None,
+) -> list[AuditItem]:
     """Protocol versions, cipher suites, key exchange and certificate, from raw handshakes."""
-    found = tlsprobe.survey(host, port, timeout, public_only)
+    upgrade = None
+    if starttls_protocol:
+        upgrade = functools.partial(starttls.upgrade, protocol=starttls_protocol, host=host, timeout=timeout)
+    found = tlsprobe.survey(host, port, timeout, limits, upgrade)
     items: list[AuditItem] = []
+    where = _hostport(host, port) + (f" (after {starttls_protocol} STARTTLS)" if starttls_protocol else "")
 
-    def add(ident: str, grade: str, title: str, detail: str = "", fix: str = "") -> None:
-        items.append(AuditItem(ident, "tls", grade, title, detail, fix))
+    def add(ident: str, grade: str, title: str, detail: str = "", fix: str = "", seen: str = "") -> None:
+        items.append(AuditItem(ident, "tls", grade, title, detail, fix, f"{where} {seen}" if seen else ""))
+
+    def accepted_hello(name: str) -> str:
+        return f"answered {name} ClientHello with a ServerHello"
+
+    def refused_hello(name: str) -> str:
+        return f"did not accept {name} ClientHello"
 
     def state(version: int) -> bool | None:
         return found.versions.get(version)
 
-    no_answer = "" if found.reachable else "The server did not answer a TLS handshake."
+    no_answer = "" if found.reachable else found.note or "The server did not answer a TLS handshake."
 
     ssl3 = state(tlsprobe.SSL3)
     if ssl3:
-        add("sslv3", "fail", "SSL 3.0 accepted", "Broken (POODLE, RFC 7568).", "Disable SSL 3.0 on the server.")
+        add("sslv3", "fail", "SSL 3.0 accepted", "Broken (POODLE, RFC 7568).", "Disable SSL 3.0 on the server.",
+            accepted_hello("an SSL 3.0"))  # fmt: skip
     elif ssl3 is False:
-        add("sslv3", "pass", "SSL 3.0 is refused")
+        add("sslv3", "pass", "SSL 3.0 is refused", seen=refused_hello("an SSL 3.0"))
     else:
         add("sslv3", "unknown", "Could not test SSL 3.0", no_answer)
 
@@ -136,9 +183,10 @@ def tls_items(host: str, port: int, timeout: float, public_only: bool = False) -
     accepted = [name for name, ok in olds.items() if ok]
     if accepted:
         add("old-tls", "fail", f"Old {' and '.join(accepted)} accepted",
-            "These versions are deprecated (RFC 8996).", "Disable them on the server.")  # fmt: skip
+            "These versions are deprecated (RFC 8996).", "Disable them on the server.",
+            accepted_hello(f"a {' and a '.join(accepted)}"))  # fmt: skip
     elif all(ok is False for ok in olds.values()):
-        add("old-tls", "pass", "TLS 1.0 and 1.1 are refused")
+        add("old-tls", "pass", "TLS 1.0 and 1.1 are refused", seen=refused_hello("a TLS 1.0 or TLS 1.1"))
     else:
         add("old-tls", "unknown", "Could not test TLS 1.0/1.1", no_answer)
 
@@ -147,7 +195,7 @@ def tls_items(host: str, port: int, timeout: float, public_only: bool = False) -
         ("tls1.3", tlsprobe.TLS13, "TLS 1.3", "warn"),
     ):
         if state(version):
-            add(ident, "pass", f"{label} supported")
+            add(ident, "pass", f"{label} supported", seen=accepted_hello(f"a {label}"))
         elif state(version) is False:
             add(
                 ident,
@@ -155,6 +203,7 @@ def tls_items(host: str, port: int, timeout: float, public_only: bool = False) -
                 f"{label} not supported",
                 "",
                 f"Enable {label} on the server." if missing == "warn" else "",
+                refused_hello(f"a {label}"),
             )
         else:
             add(ident, "unknown", f"Could not test {label}", no_answer)
@@ -163,31 +212,64 @@ def tls_items(host: str, port: int, timeout: float, public_only: bool = False) -
     if weak:
         grade = "warn" if set(weak) == {"3des"} else "fail"
         add("weak-ciphers", grade, "Weak cipher suites accepted", ", ".join(weak.values()),
-            "Remove these suites from the server configuration.")  # fmt: skip
+            "Remove these suites from the server configuration.",
+            f"chose {', '.join(weak.values())} when offered only weak suites")  # fmt: skip
     elif found.weak and all(v is False for v in found.weak.values()):
-        add("weak-ciphers", "pass", "No NULL, anonymous, export, RC4, DES or 3DES cipher suites")
+        add("weak-ciphers", "pass", "No NULL, anonymous, export, RC4, DES or 3DES cipher suites",
+            seen="accepted none of the weak suites offered")  # fmt: skip
     else:
         add("weak-ciphers", "unknown", "Could not test for weak cipher suites", no_answer)
 
     if isinstance(found.static_rsa, str):
         add("forward-secrecy", "warn", "Accepts connections without forward secrecy",
             f"{found.static_rsa}: traffic recorded today can be read if the key leaks later.",
-            "Allow only ECDHE or DHE key exchange.")  # fmt: skip
+            "Allow only ECDHE key exchange, or use TLS 1.3.",
+            f"chose {found.static_rsa} when offered only RSA key exchange suites")  # fmt: skip
     elif found.static_rsa is False:
-        add("forward-secrecy", "pass", "Forward secrecy is required")
+        add("forward-secrecy", "pass", "Forward secrecy is required", seen="accepted no RSA key exchange suite")
     else:
         add("forward-secrecy", "unknown", "Could not test forward secrecy", no_answer)
 
     if isinstance(found.pq, str):
-        add("pq-key-exchange", "pass", "Post-quantum key exchange supported", found.pq)
+        add("pq-key-exchange", "pass", "Post-quantum key exchange supported", found.pq,
+            seen=f"chose the key exchange group {found.pq}")  # fmt: skip
     elif found.pq is False:
         add("pq-key-exchange", "info", "No post-quantum key exchange",
             "Recorded traffic could be decrypted by a future quantum computer.",
-            "Enable X25519MLKEM768 (needs TLS 1.3).")  # fmt: skip
+            "Enable X25519MLKEM768 (needs TLS 1.3).",
+            refused_hello("a TLS 1.3") if state(tlsprobe.TLS13) is False
+            else "chose none of the post-quantum groups offered")  # fmt: skip
     else:
         add("pq-key-exchange", "unknown", "Could not test post-quantum key exchange", no_answer)
 
     return items + cert_items(found.chain, datetime.datetime.now(datetime.timezone.utc))
+
+
+def starttls_items(
+    protocol: str, host: str, port: int, timeout: float, limits: netguard.Limits = netguard.UNLIMITED
+) -> list[AuditItem]:
+    """The switch from plain text to TLS, then everything :func:`tls_items` checks."""
+
+    where = _hostport(host, port)
+
+    def item(grade: str, title: str, detail: str = "", fix: str = "", evidence: str = "") -> AuditItem:
+        refs = [standards.STARTTLS[protocol], *standards.references("starttls")]
+        return AuditItem("starttls", "tls", grade, title, detail, fix, evidence, refs)
+
+    try:
+        with netguard.create_connection(host, port, timeout, limits) as sock:
+            starttls.upgrade(sock, protocol, host, timeout)
+    except netguard.BlockedTargetError:
+        raise
+    except starttls.UpgradeRefusedError as exc:
+        return [item("fail", "Encryption is not offered", str(exc), "Turn on TLS (STARTTLS) on the server.",
+                     f"{where}: {exc}")]  # fmt: skip
+    except OSError as exc:
+        return [item("unknown", "Could not test the switch to encryption", _clip(str(exc)))]
+    switched = item(
+        "pass", "Switches to TLS when asked", evidence=f"{where} accepted the {protocol} request to switch to TLS"
+    )
+    return [switched, *tls_items(host, port, timeout, limits, protocol)]
 
 
 # --------------------------------------------------------------------------- certificates
@@ -204,8 +286,8 @@ def _lifetime_limit(issued: datetime.datetime) -> int:
 def cert_items(chain: list[bytes], now: datetime.datetime) -> list[AuditItem]:
     """Grade the certificates the server sent, leaf first."""
 
-    def item(ident: str, grade: str, title: str, detail: str = "", fix: str = "") -> AuditItem:
-        return AuditItem(ident, "certificate", grade, title, detail, fix)
+    def item(ident: str, grade: str, title: str, detail: str = "", fix: str = "", seen: str = "") -> AuditItem:
+        return AuditItem(ident, "certificate", grade, title, detail, fix, seen)
 
     try:
         certs = [x509.parse(der) for der in chain]
@@ -219,25 +301,30 @@ def cert_items(chain: list[bytes], now: datetime.datetime) -> list[AuditItem]:
         f"issued by {leaf.issuer or 'unknown'}; {key}; {leaf.signature}; valid until {leaf.not_after:%Y-%m-%d}; "
         f"SHA-256 {leaf.sha256}; names: {_clip(', '.join(leaf.names), 200) or 'none'}"
     )
-    items = [item("certificate", "info", f"Certificate for {leaf.subject or 'unnamed'}", detail)]
+    proof = f"certificate SHA-256 {leaf.sha256}"
+    items = [item("certificate", "info", f"Certificate for {leaf.subject or 'unnamed'}", detail,
+                  seen=f"{proof}, sent by the server")]  # fmt: skip
 
     weak_key = (leaf.key_type == "RSA" and leaf.key_bits < 2048) or (leaf.key_type == "EC" and 0 < leaf.key_bits < 256)
     if weak_key:
         items.append(item("cert-key", "fail", "The certificate key is too small", key,
-                          "Use RSA 2048 bits or more, or ECDSA P-256."))  # fmt: skip
+                          "Use RSA 2048 bits or more, or ECDSA P-256.", f"{proof}: {key}"))  # fmt: skip
     elif leaf.key_bits or leaf.key_type.startswith("ML-DSA"):
-        items.append(item("cert-key", "pass", "Certificate key size is adequate", key))
+        items.append(item("cert-key", "pass", "Certificate key size is adequate", key, seen=f"{proof}: {key}"))
     else:
-        items.append(item("cert-key", "unknown", "Unfamiliar certificate key type", key))
+        items.append(item("cert-key", "unknown", "Unfamiliar certificate key type", key, seen=f"{proof}: {key}"))
 
     # a root's signature on itself is never checked, so it does not matter
     signed = [leaf, *(c for c in certs[1:] if not c.self_issued)]
     broken = sorted({c.signature for c in signed if c.signature.startswith(("SHA1-", "MD5-", "MD2-"))})
     if broken:
         items.append(item("cert-signature", "fail", "Certificate signed with a broken hash", ", ".join(broken),
-                          "Reissue with SHA-256 or better."))  # fmt: skip
+                          "Reissue with SHA-256 or better.",
+                          "; ".join(f"certificate SHA-256 {c.sha256}: {c.signature}"
+                                    for c in signed if c.signature in broken)))  # fmt: skip
     else:
-        items.append(item("cert-signature", "pass", "Certificate signature algorithm is sound", leaf.signature))
+        items.append(item("cert-signature", "pass", "Certificate signature algorithm is sound", leaf.signature,
+                          seen=f"{proof}: {leaf.signature}"))  # fmt: skip
 
     above = [c for c in certs[1:] if not c.self_issued]
     if above:
@@ -245,19 +332,21 @@ def cert_items(chain: list[bytes], now: datetime.datetime) -> list[AuditItem]:
         left = (soonest.not_after - now).total_seconds() / 86400
         when = f"{soonest.subject}: {soonest.not_after:%Y-%m-%d}"
         fix = "Install the current intermediate certificate from your CA."
+        seen = f"certificate SHA-256 {soonest.sha256}: valid until {soonest.not_after:%Y-%m-%d}"
         if left < 0:
-            items.append(item("chain-expiry", "fail", "An intermediate certificate has expired", when, fix))
+            items.append(item("chain-expiry", "fail", "An intermediate certificate has expired", when, fix, seen))
         elif left < 30:
-            items.append(item("chain-expiry", "warn", "An intermediate certificate expires soon", when, fix))
+            items.append(item("chain-expiry", "warn", "An intermediate certificate expires soon", when, fix, seen))
         else:
-            items.append(item("chain-expiry", "pass", "Intermediate certificates are in date", when))
+            items.append(item("chain-expiry", "pass", "Intermediate certificates are in date", when, seen=seen))
 
     limit = _lifetime_limit(leaf.not_before)
     if not leaf.self_issued and leaf.not_after - leaf.not_before > datetime.timedelta(days=limit, seconds=1):
         days = (leaf.not_after - leaf.not_before).days
         items.append(item("cert-lifetime", "info", "Longer-lived than a public CA may issue",
                           f"Valid for {days} days; public certificates issued then are limited to {limit} days. "
-                          "Private CAs are not bound by this."))  # fmt: skip
+                          "Private CAs are not bound by this.",
+                          seen=f"{proof}: valid from {leaf.not_before:%Y-%m-%d} to {leaf.not_after:%Y-%m-%d}"))  # fmt: skip
     return items
 
 
@@ -273,58 +362,74 @@ def header_items(headers: list[tuple[str, str]]) -> list[AuditItem]:
         first.setdefault(key, value)
     items: list[AuditItem] = []
 
-    def add(ident: str, grade: str, title: str, detail: str = "", fix: str = "") -> None:
-        items.append(AuditItem(ident, "http", grade, title, detail, fix))
+    def add(ident: str, grade: str, title: str, detail: str = "", fix: str = "", seen: str = "") -> None:
+        items.append(AuditItem(ident, "http", grade, title, detail, fix, seen))
+
+    def sent(name: str) -> str:
+        key = name.lower()
+        return f"{name}: {_clip(_redact(first[key]), 200)}" if key in first else f"no {name} header"
 
     hsts = first.get("strict-transport-security", "")
     age = re.search(r"max-age\s*=\s*\"?(\d+)", hsts, re.I)
     # capped: a header with thousands of digits must not stop the audit
     seconds = int(age.group(1).lstrip("0")[:12] or "0") if age else 0
     fix = "Send Strict-Transport-Security: max-age=31536000"
+    proof = sent("Strict-Transport-Security")
     if not seconds:
-        add("hsts", "fail", "HSTS is not enabled", "Visitors can be downgraded to unencrypted HTTP.", fix)
+        add("hsts", "fail", "HSTS is not enabled", "Visitors can be downgraded to unencrypted HTTP.", fix, proof)
     elif seconds < HSTS_MIN_AGE:
-        add("hsts", "warn", "HSTS lifetime is short", f"max-age is {seconds} seconds.", fix)
+        add("hsts", "warn", "HSTS lifetime is short", f"max-age is {seconds} seconds.", fix, proof)
     else:
-        add("hsts", "pass", "HSTS enabled")
+        add("hsts", "pass", "HSTS enabled", seen=proof)
 
     csp = first.get("content-security-policy", "")
+    policy = sent("Content-Security-Policy")
     if not csp:
-        add("csp", "warn", "No Content-Security-Policy", "Limits the damage of injected scripts.", "Define a policy.")
+        add("csp", "warn", "No Content-Security-Policy", "Limits the damage of injected scripts.", "Define a policy.",
+            policy)  # fmt: skip
     elif _allows_inline_scripts(csp):
         add("csp", "warn", "Content-Security-Policy allows inline scripts",
-            "'unsafe-inline' lets injected scripts run.", "Use nonces or hashes instead.")  # fmt: skip
+            "'unsafe-inline' lets injected scripts run.", "Use nonces or hashes instead.", policy)  # fmt: skip
     else:
-        add("csp", "pass", "Content-Security-Policy set")
+        add("csp", "pass", "Content-Security-Policy set", seen=policy)
     nosniff = first.get("x-content-type-options", "").strip().lower() == "nosniff"
     add("nosniff", "pass" if nosniff else "warn", "MIME sniffing disabled" if nosniff else "MIME sniffing allowed",
-        "", "" if nosniff else "Send X-Content-Type-Options: nosniff")  # fmt: skip
+        "", "" if nosniff else "Send X-Content-Type-Options: nosniff", sent("X-Content-Type-Options"))  # fmt: skip
     framed = "x-frame-options" in first or "frame-ancestors" in csp
     add("framing", "pass" if framed else "warn", "Framing is restricted" if framed else "Page can be framed by others",
-        "" if framed else "Allows clickjacking.", "" if framed else "Add CSP frame-ancestors.")  # fmt: skip
+        "" if framed else "Allows clickjacking.", "" if framed else "Add CSP frame-ancestors.",
+        sent("X-Frame-Options") if "x-frame-options" in first
+        else policy if framed else "no X-Frame-Options header and no CSP frame-ancestors")  # fmt: skip
     referrer = "referrer-policy" in first
-    add("referrer", "pass" if referrer else "info", "Referrer-Policy set" if referrer else "No Referrer-Policy")
+    add("referrer", "pass" if referrer else "info", "Referrer-Policy set" if referrer else "No Referrer-Policy",
+        seen=sent("Referrer-Policy"))  # fmt: skip
 
     weak: dict[str, list[str]] = {}
+    seen_cookies: list[str] = []  # names and flags only: a value may be the session itself
     for cookie in cookies:
         pair = cookie.split(";", 1)[0]
         # without "=" the whole thing may be the secret value, so it is never shown
         name = pair.split("=", 1)[0].strip()[:60] if "=" in pair else "(unnamed)"
         flags = {p.split("=", 1)[0].strip().lower() for p in cookie.split(";")[1:]}
         missing = [f for f in ("Secure", "HttpOnly", "SameSite") if f.lower() not in flags]
+        present = [f for f in ("Secure", "HttpOnly", "SameSite") if f not in missing]
+        seen_cookies.append(f"{name} (flags: {', '.join(present) or 'none'})")
         if missing:
             weak[name] = missing
+    proof = _clip("Set-Cookie: " + "; ".join(seen_cookies))
     if weak:
         grade = "fail" if any("Secure" in m for m in weak.values()) else "warn"
         detail = "; ".join(f"{n}: missing {', '.join(m)}" for n, m in weak.items())
-        add("cookies", grade, "Cookies lack protective flags", detail, "Add Secure, HttpOnly and SameSite.")
+        add("cookies", grade, "Cookies lack protective flags", detail, "Add Secure, HttpOnly and SameSite.", proof)
     elif cookies:
-        add("cookies", "pass", "Cookies are protected")
+        add("cookies", "pass", "Cookies are protected", seen=proof)
 
-    leaks = [v for k, v in headers if k.lower() in ("server", "x-powered-by") and re.search(r"\d+\.\d+", v)]
+    leaking = [(k, v) for k, v in headers if k.lower() in ("server", "x-powered-by") and re.search(r"\d+\.\d+", v)]
+    leaks = [v for _, v in leaking]
     add("server-version", "warn" if leaks else "pass",
         "Software versions are disclosed" if leaks else "No software versions disclosed",
-        _clip(", ".join(leaks)), "Hide version numbers." if leaks else "")  # fmt: skip
+        _clip(_redact(", ".join(leaks))), "Hide version numbers." if leaks else "",
+        _clip(_redact("; ".join(f"{k}: {v}" for k, v in leaking))) or "no version number in Server or X-Powered-By")  # fmt: skip
     return items
 
 
@@ -343,7 +448,7 @@ def _exchange(
     if scheme == "https":
         ctx = ssl.create_default_context(cafile=cfg.ca_bundle)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    conn = netguard.http_connection(host, port, cfg.timeout, ctx, cfg.public_only)
+    conn = netguard.http_connection(host, port, cfg.timeout, ctx, cfg.limits)
     try:
         conn.connect()
         with deadline(conn.sock, cfg.timeout * 2):
@@ -384,8 +489,14 @@ def cors_item(headers: list[tuple[str, str]]) -> AuditItem:
     credentials = values.get("access-control-allow-credentials", "").lower() == "true"
     fix = "Allow only the origins you trust, from a fixed list."
 
+    allowed = values.get("access-control-allow-credentials", "")
+    proof = (
+        f"sent Origin: {CORS_ORIGIN}; got Access-Control-Allow-Origin: {_clip(_redact(origin), 200) or '(none)'}, "
+        f"Access-Control-Allow-Credentials: {_clip(allowed, 40) or '(none)'}"
+    )
+
     def item(grade: str, title: str, detail: str = "", advice: str = "") -> AuditItem:
-        return AuditItem("cors", "http", grade, title, detail, advice)
+        return AuditItem("cors", "http", grade, title, detail, advice, proof)
 
     if credentials and origin == CORS_ORIGIN:
         return item("fail", "Any website can read this page as the logged-in visitor",
@@ -401,7 +512,8 @@ def security_txt_item(status: int, body: bytes, now: datetime.datetime) -> Audit
     """RFC 9116: where to report a security problem."""
 
     def item(grade: str, title: str, detail: str = "", fix: str = "") -> AuditItem:
-        return AuditItem("security-txt", "http", grade, title, detail, fix)
+        proof = f"GET /.well-known/security.txt -> HTTP {status}"
+        return AuditItem("security-txt", "http", grade, title, detail, fix, proof)
 
     fields: dict[str, str] = {}
     for line in body.decode("utf-8", "replace").splitlines():
@@ -446,11 +558,13 @@ def _probe_items(host: str, port: int, path: str, cfg: Config, page_status: int)
         status, _, body = _exchange(
             "https", host, port, path, cfg, "TRACE", {"X-Netdoctor-Trace": marker}, limit=16_384
         )
+        proof = f"TRACE request -> HTTP {status}"
         if status == 200 and marker.encode() in body:
             items.append(AuditItem("http-trace", "http", "warn", "HTTP TRACE is enabled",
-                                   "The server echoes requests back, headers included.", "Disable TRACE."))  # fmt: skip
+                                   "The server echoes requests back, headers included.", "Disable TRACE.",
+                                   f"{proof}, and the header sent with it came back"))  # fmt: skip
         elif status in (200, 405, 501) or (status in (400, 403, 404) and not turned_away):
-            items.append(AuditItem("http-trace", "http", "pass", "HTTP TRACE is off", "", ""))
+            items.append(AuditItem("http-trace", "http", "pass", "HTTP TRACE is off", "", "", proof))
         else:  # busy, broken or redirecting: it has not said no
             items.append(AuditItem("http-trace", "http", "unknown", "Could not test TRACE", f"HTTP {status}", ""))
     except errors as exc:
@@ -504,8 +618,8 @@ def mail_policy_items(
                 return answer.values
         return None
 
-    def item(ident: str, grade: str, title: str, detail: str = "", fix: str = "") -> AuditItem:
-        return AuditItem(ident, "mail", grade, title, detail, fix)
+    def item(ident: str, grade: str, title: str, detail: str = "", fix: str = "", seen: str = "") -> AuditItem:
+        return AuditItem(ident, "mail", grade, title, detail, fix, _clip(seen))
 
     def unknown() -> list[AuditItem]:
         return [
@@ -532,16 +646,19 @@ def mail_policy_items(
     elif not any(v.startswith("v=STSv1") for v in sts):
         items.append(item("mta-sts", "info", "No MTA-STS policy",
                           "Mail to this domain can be downgraded to plain text by an attacker.",
-                          "Publish an MTA-STS policy (RFC 8461)."))  # fmt: skip
+                          "Publish an MTA-STS policy (RFC 8461).",
+                          f"no v=STSv1 TXT record at _mta-sts.{domain}"))  # fmt: skip
     else:
         items.append(_sts_policy_item(domain, fetch))
 
     if rpt is None:
         items.append(item("tls-rpt", "unknown", "Could not test TLS-RPT"))
     elif any(v.startswith("v=TLSRPTv1") for v in rpt):
-        items.append(item("tls-rpt", "pass", "TLS reporting is set up"))
+        record = next(v for v in rpt if v.startswith("v=TLSRPTv1"))
+        items.append(item("tls-rpt", "pass", "TLS reporting is set up", seen=f"TXT _smtp._tls.{domain}: {record}"))
     else:
-        items.append(item("tls-rpt", "info", "No TLS reporting", "You are not told when mail encryption fails."))
+        items.append(item("tls-rpt", "info", "No TLS reporting", "You are not told when mail encryption fails.",
+                          seen=f"no v=TLSRPTv1 TXT record at _smtp._tls.{domain}"))  # fmt: skip
     return items
 
 
@@ -549,8 +666,10 @@ def _sts_policy_item(domain: str, fetch: Callable[[str, str], tuple[int, bytes]]
     where = f"mta-sts.{domain}"
     fix = "Serve the policy at https://mta-sts.<domain>/.well-known/mta-sts.txt with a valid certificate."
 
+    seen = ""  # set once the policy host has answered
+
     def item(grade: str, title: str, detail: str = "", advice: str = "") -> AuditItem:
-        return AuditItem("mta-sts", "mail", grade, title, detail, advice)
+        return AuditItem("mta-sts", "mail", grade, title, detail, advice, seen)
 
     broken = "MTA-STS is announced but its policy cannot be used"
     try:
@@ -568,6 +687,7 @@ def _sts_policy_item(domain: str, fetch: Callable[[str, str], tuple[int, bytes]]
     if status == 429 or status >= 500:
         return item("unknown", "Could not fetch the MTA-STS policy", f"{where} answered HTTP {status}.")
     mode = _sts_mode(body) if status == 200 else None
+    seen = f"https://{where}/.well-known/mta-sts.txt -> HTTP {status}" + (f", mode: {mode}" if mode else "")
     if mode is None:
         return item("warn", broken, f"{where} answered HTTP {status} without a valid policy.", fix)
     if mode == "enforce":
@@ -590,17 +710,21 @@ def _sts_mode(body: bytes) -> str | None:
 
 def _redirect_item(target: Target, cfg: Config) -> AuditItem:
     port = target.port if target.scheme == "http" and target.port else 80
+    where = _hostport(target.host, port).removesuffix(":80")
+    asked = f"GET http://{where}{_bare_path(target.path)}"
     try:
         status, headers = _get("http", target.host, port, target.path, cfg)
     except ConnectionRefusedError:
-        return AuditItem("https-redirect", "http", "pass", "Plain HTTP is not served", "", "")
+        return AuditItem("https-redirect", "http", "pass", "Plain HTTP is not served", "", "",
+                         f"connection to {_hostport(target.host, port)} was refused")  # fmt: skip
     except (OSError, http.client.HTTPException) as exc:
         return AuditItem("https-redirect", "http", "unknown", "Could not test plain HTTP", type(exc).__name__, "")
     location = next((v for k, v in headers if k.lower() == "location"), "")
+    proof = f"{asked} -> HTTP {status}" + (f", Location: {_clip(_without_query(location), 200)}" if location else "")
     if 300 <= status < 400 and location.lower().startswith("https://"):
-        return AuditItem("https-redirect", "http", "pass", "HTTP redirects to HTTPS", "", "")
+        return AuditItem("https-redirect", "http", "pass", "HTTP redirects to HTTPS", "", "", proof)
     return AuditItem("https-redirect", "http", "fail", "HTTP does not redirect to HTTPS",
-                     f"Plain HTTP answers {status}.", "Redirect every HTTP request to HTTPS.")  # fmt: skip
+                     f"Plain HTTP answers {status}.", "Redirect every HTTP request to HTTPS.", proof)  # fmt: skip
 
 
 def _page_items(target: Target, result: HttpResult, cfg: Config) -> list[AuditItem]:
@@ -620,12 +744,17 @@ def _page_items(target: Target, result: HttpResult, cfg: Config) -> list[AuditIt
         status, headers = _get("https", host, port, path, cfg)
     except ConnectionRefusedError:
         return [AuditItem("headers", "http", "fail", "The site is served without HTTPS", "",
-                          "Install a certificate.")]  # fmt: skip
+                          "Install a certificate.",
+                          f"connection to {_hostport(host, port)} was refused")]  # fmt: skip
     except (OSError, ValueError, http.client.HTTPException) as exc:
         return unknown("Could not test HTTPS", type(exc).__name__)
     if status >= 400:
         return unknown("Headers were not graded", f"The page answered HTTP {status}, which may be an error page.")
-    return header_items(headers) + _probe_items(host, port, path, cfg, status)
+    graded = header_items(headers)
+    asked = f"GET https://{_hostport(host, port)}{_bare_path(path)} -> {status}"
+    for found in graded:
+        found.evidence = f"{asked}; {found.evidence}"
+    return graded + _probe_items(host, port, path, cfg, status)
 
 
 # --------------------------------------------------------------------------- DNS
@@ -656,72 +785,85 @@ def dns_items(host: str, resolvers: list[str] | tuple[str, ...], timeout: float,
                 return found, parent
         return [], name
 
-    def item(ident: str, grade: str, title: str, detail: str = "", fix: str = "") -> AuditItem:
-        return AuditItem(ident, "dns", grade, title, detail, fix)
+    def item(ident: str, grade: str, title: str, detail: str = "", fix: str = "", seen: str = "") -> AuditItem:
+        return AuditItem(ident, "dns", grade, title, detail, fix, _clip(seen))
 
+    higher = " or a parent domain" if len(parents) > 1 else ""
     items: list[AuditItem] = []
     address = ask(name, records.A)
     if address is None:
         items.append(item("dnssec", "unknown", "Could not test DNSSEC"))
     elif address.authenticated:
-        items.append(item("dnssec", "pass", "DNSSEC validated"))
+        items.append(item("dnssec", "pass", "DNSSEC validated",
+                          seen=f"the resolver marked the answer for {name} as authenticated (AD flag)"))  # fmt: skip
     else:
         signed, _ = first_with("", records.DS, "")
         if signed is None:
             items.append(item("dnssec", "unknown", "Could not test DNSSEC"))
         elif signed:
             items.append(item("dnssec", "unknown", "DNSSEC could not be checked",
-                              "The domain is signed, but this resolver did not validate the answer."))  # fmt: skip
+                              "The domain is signed, but this resolver did not validate the answer.",
+                              seen=f"DS record found for {name}; answer not marked authenticated"))  # fmt: skip
         else:
             items.append(item("dnssec", "warn", "DNSSEC is not enabled", "Answers for this name are not signed.",
-                              "Enable DNSSEC at your DNS provider."))  # fmt: skip
+                              "Enable DNSSEC at your DNS provider.", f"no DS record at {name}{higher}"))  # fmt: skip
 
-    caa, _ = first_with("", records.CAA, "")
+    caa, caa_at = first_with("", records.CAA, "")
     if caa is None:
         items.append(item("caa", "unknown", "Could not test CAA"))
     elif caa:
-        items.append(item("caa", "pass", "CAA restricts certificate issuers", _clip("; ".join(caa))))
+        items.append(item("caa", "pass", "CAA restricts certificate issuers", _clip("; ".join(caa)),
+                          seen=f"CAA {caa_at}: {'; '.join(caa)}"))  # fmt: skip
     else:
         items.append(item("caa", "warn", "No CAA record", "Any certificate authority may issue for this domain.",
-                          "Publish a CAA record."))  # fmt: skip
+                          "Publish a CAA record.", f"no CAA record at {name}{higher}"))  # fmt: skip
 
     mx = ask(name, records.MX)
     receives_mail = bool(mx and mx.values)
     absent = "warn" if receives_mail else "info"
     spf_answer = ask(name, records.TXT)
     spf = None if spf_answer is None else [v for v in spf_answer.values if v.lower().startswith("v=spf1")]
+    spf_seen = f"TXT {name}: {' | '.join(spf)}" if spf else f"no v=spf1 TXT record at {name}"
     if spf is None or mx is None:
         items.append(item("spf", "unknown", "Could not test SPF"))
     elif len(spf) > 1:
         items.append(item("spf", "fail", "More than one SPF record", "Receivers treat this as an error.",
-                          "Keep exactly one."))  # fmt: skip
+                          "Keep exactly one.", spf_seen))  # fmt: skip
     elif not spf:
         items.append(item("spf", absent, "No SPF record", "Others can send mail in this name more easily.",
-                          "Publish a v=spf1 record (v=spf1 -all if it sends no mail)."))  # fmt: skip
+                          "Publish a v=spf1 record (v=spf1 -all if it sends no mail).", spf_seen))  # fmt: skip
     elif spf[0].split()[-1].lower() in ("+all", "all"):
-        items.append(item("spf", "fail", "SPF allows anyone to send", _clip(spf[0]), "End the record with -all."))
+        items.append(item("spf", "fail", "SPF allows anyone to send", _clip(spf[0]), "End the record with -all.",
+                          spf_seen))  # fmt: skip
     elif spf[0].split()[-1].lower() == "?all":
-        items.append(item("spf", "warn", "SPF is neutral", _clip(spf[0]), "End the record with -all or ~all."))
+        items.append(item("spf", "warn", "SPF is neutral", _clip(spf[0]), "End the record with -all or ~all.",
+                          spf_seen))  # fmt: skip
     else:
-        items.append(item("spf", "pass", "SPF record present", _clip(spf[0])))
+        items.append(item("spf", "pass", "SPF record present", _clip(spf[0]), seen=spf_seen))
 
     dmarc, found_at = first_with("_dmarc.", records.TXT, "v=dmarc1")
-    policy = ""
+    policy, testing = "", False
     if dmarc:
         pairs = [part.split("=", 1) for part in dmarc[0].lower().split(";") if "=" in part]
         tags = {key.strip(): value.strip() for key, value in pairs}
         # a subdomain covered by its parent's record follows sp=, when there is one
         policy = (tags.get("sp") if found_at != name else None) or tags.get("p", "none")
+        testing = tags.get("t") == "y"  # RFC 9989: receivers then apply one level lower
+    dmarc_seen = f"TXT _dmarc.{found_at}: {dmarc[0]}" if dmarc else f"no v=DMARC1 TXT record at _dmarc.{name}{higher}"
     if dmarc is None:
         items.append(item("dmarc", "unknown", "Could not test DMARC"))
     elif not dmarc:
         items.append(item("dmarc", absent, "No DMARC record", "Forged mail is not rejected.",
-                          "Publish a _dmarc TXT record."))  # fmt: skip
+                          "Publish a _dmarc TXT record.", dmarc_seen))  # fmt: skip
     elif policy == "none":
         items.append(item("dmarc", "warn", "DMARC only monitors (policy none)", _clip(dmarc[0]),
-                          "Move to p=quarantine or p=reject."))  # fmt: skip
+                          "Move to p=quarantine or p=reject.", dmarc_seen))  # fmt: skip
+    elif testing and policy == "quarantine":
+        items.append(item("dmarc", "warn", "DMARC is in test mode, so it only monitors", _clip(dmarc[0]),
+                          "Remove t=y from the record.", dmarc_seen))  # fmt: skip
     else:
-        items.append(item("dmarc", "pass", "DMARC enforced", _clip(dmarc[0])))
+        title = "DMARC enforced (test mode: applied as quarantine)" if testing else "DMARC enforced"
+        items.append(item("dmarc", "pass", title, _clip(dmarc[0]), seen=dmarc_seen))
     return items
 
 
@@ -738,14 +880,22 @@ def run_audit(target: Target, rep: TargetReport, cfg: Config) -> list[AuditItem]
             items.append(AuditItem(f"error-{name}", name, "unknown", f"{title} could not be completed",
                                    type(exc).__name__, ""))  # fmt: skip
 
-    tls_port = rep.service.port if rep.service and rep.service.tls else target.tls_port
-    implicit = rep.service is None or bool(rep.service.tls and rep.service.encrypted)
-    if (
-        tls_port
-        and implicit
-        and not (rep.service and rep.service.protocol in ("smtp", "submission", "imap", "pop3", "ftp", "postgres"))
-    ):
-        part("tls", "The TLS checks", lambda: tls_items(target.host, tls_port, cfg.timeout, cfg.public_only))
+    protocol = rep.service.protocol if rep.service else target.service
+    if protocol in starttls.PROTOCOLS:
+        port = rep.service.port if rep.service else target.tcp_ports[0]
+        part("tls", "The TLS checks",
+             lambda: starttls_items(str(protocol), target.host, port, cfg.timeout, cfg.limits))  # fmt: skip
+    else:
+        # TLS-from-the-start services are audited even when the service check failed: a server that only
+        # speaks old TLS fails it, and is the one that most needs the audit
+        implicit = bool(protocol) and protocols.get(str(protocol)).implicit_tls
+        tls_port: int | None
+        if implicit:
+            tls_port = rep.service.port if rep.service else target.port or protocols.get(str(protocol)).port
+        else:
+            tls_port = rep.service.port if rep.service and rep.service.tls else target.tls_port
+        if tls_port and (implicit or rep.service is None or bool(rep.service.tls and rep.service.encrypted)):
+            part("tls", "The TLS checks", lambda: tls_items(target.host, tls_port, cfg.timeout, cfg.limits))
     if target.service is None:
         if rep.http is not None and rep.http.ok:
             http_result = rep.http
@@ -766,5 +916,11 @@ def run_audit(target: Target, rep: TargetReport, cfg: Config) -> list[AuditItem]
                     ident, "dns", "unknown", f"{ident.upper()} was not tested", "Public DNS lookups are turned off.", ""
                 )
                 for ident in ("dnssec", "caa", "spf", "dmarc")
+            ]
+            items += [
+                AuditItem(
+                    ident, "mail", "unknown", f"{ident.upper()} was not tested", "Public DNS lookups are turned off."
+                )
+                for ident in ("mta-sts", "tls-rpt")
             ]
     return items

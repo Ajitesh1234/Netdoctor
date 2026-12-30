@@ -16,6 +16,7 @@ Any option below can also be set in a [config file](CONFIGURATION.md); flags win
 
 | Option | Argument | Description |
 | --- | --- | --- |
+| `-iL`, `--targets-file` | `FILE` | also check the targets listed in FILE, one per line ('-' reads standard input) |
 | `-s`, `--simple` |  | short plain-language answer |
 | `--check-internet` |  | check this computer's own internet connection |
 | `--list-protocols` |  | list the protocols that can be checked and exit |
@@ -25,7 +26,7 @@ Any option below can also be set in a [config file](CONFIGURATION.md); flags win
 | `--sites` | `TARGET` | alias for positional targets |
 | `--config` | `FILE` | TOML config file (unknown keys are an error) |
 | `--print-config` |  | print the effective settings (secrets redacted) and exit |
-| `-f`, `--format` | `text` \| `simple` \| `markdown` \| `json` \| `html` \| `prometheus` \| `sarif` | output format (default: text) |
+| `-f`, `--format` | `text` \| `simple` \| `markdown` \| `json` \| `html` \| `prometheus` \| `sarif` \| `jsonl` | output format (default: text) |
 | `--json` |  | shortcut for --format json |
 | `-o`, `--out` | `FILE` | write the report to FILE (atomically, UTF-8) instead of stdout |
 | `--out-mode` | `MODE` | permissions for new report files as octal, e.g. 640 (default: 600 = owner only) |
@@ -36,6 +37,16 @@ Any option below can also be set in a [config file](CONFIGURATION.md); flags win
 | `--traceroute`, `--no-traceroute` |  | traceroute (slow; default: off) |
 | `--ca-bundle` | `PEM` | trust these CAs instead of the system store (corporate proxy CA) |
 | `--version` |  | show program's version number and exit |
+
+## Engagements
+
+stay inside what you are allowed to test, and keep a record
+
+| Option | Argument | Description |
+| --- | --- | --- |
+| `--scope` | `FILE` | only contact hosts listed in FILE (names, *.domain, addresses, networks; '!' excludes); implies --no-third-party |
+| `--no-third-party` |  | contact only the targets and the system's DNS: no public resolvers or reference sites |
+| `--activity-log` | `FILE` | append a record of every connection to FILE |
 
 ## DNS cross-checks
 

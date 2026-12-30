@@ -49,18 +49,18 @@ def tls_result_from(
 
 
 def check_tls(
-    host: str, port: int, timeout: float, ca_bundle: str | None = None, public_only: bool = False
+    host: str, port: int, timeout: float, ca_bundle: str | None = None, limits: netguard.Limits = netguard.UNLIMITED
 ) -> TlsResult:
     ctx = ssl.create_default_context(cafile=ca_bundle)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     start = time.perf_counter()
     try:
         with (
-            netguard.create_connection(host, port, timeout, public_only) as sock,
+            netguard.create_connection(host, port, timeout, limits) as sock,
             ctx.wrap_socket(sock, server_hostname=host) as tls,
         ):
             return tls_result_from(tls, started=start, port=port)
     except netguard.BlockedTargetError as exc:
-        return TlsResult(False, port=port, error=str(exc), error_kind="blocked")
+        return TlsResult(False, port=port, error=str(exc), error_kind=netguard.blocked_kind(exc) or "blocked")
     except Exception as exc:  # noqa: BLE001
         return tls_result_from(exc, port=port)

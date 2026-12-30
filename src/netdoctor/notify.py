@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 from . import __version__, netguard
 from .checks.util import classify_exception, run_with_timeout, short_error
 from .models import to_plain
+from .scope import Scope
 from .watch import WatchEvent, format_duration
 
 log = logging.getLogger(__name__)
@@ -65,6 +66,8 @@ class WebhookConfig:
     timeout: float = 5.0
     retries: int = 3
     ca_bundle: str | None = None
+    scope: Scope | None = None
+    """Deliver only to a host inside this scope."""
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -109,8 +112,13 @@ def redact_url(url: str) -> str:
 is_public_ip = netguard.is_public
 
 
-def resolve_destination(host: str, port: int, *, allow_private: bool, timeout: float) -> list[str]:
-    """Resolve once and enforce the SSRF policy on *every* returned address."""
+def resolve_destination(
+    host: str, port: int, *, allow_private: bool, timeout: float, scope: Scope | None = None
+) -> list[str]:
+    """Resolve once and enforce the SSRF policy, and the scope, on *every* returned address."""
+    limits = netguard.Limits(scope=scope, target=host, third_party=False) if scope else netguard.UNLIMITED
+    if not limits.may_resolve(host):
+        raise NotifyError(f"webhook host '{host}' is not in the scope file, so it was not contacted")
     try:
         ipaddress.ip_address(host)
         addresses = [host]
@@ -122,6 +130,8 @@ def resolve_destination(host: str, port: int, *, allow_private: bool, timeout: f
         addresses = list(dict.fromkeys(str(i[4][0]).split("%", 1)[0] for i in infos))
     if not addresses:
         raise NotifyError("webhook host resolved to no addresses")
+    if not all(limits.permits(host, a) for a in addresses):
+        raise NotifyError(f"webhook host '{host}' is not in the scope file, so it was not contacted")
     if not allow_private:
         blocked = [a for a in addresses if not is_public_ip(a)]
         if blocked:
@@ -245,7 +255,7 @@ def post_once(cfg: WebhookConfig, body: bytes, headers: dict[str, str]) -> Attem
     """One POST attempt with SSRF checks, IP pinning and no redirect following."""
     try:
         scheme, host, port, path = parse_webhook_url(cfg.url, allow_http=cfg.allow_http)
-        ips = resolve_destination(host, port, allow_private=cfg.allow_private, timeout=cfg.timeout)
+        ips = resolve_destination(host, port, allow_private=cfg.allow_private, timeout=cfg.timeout, scope=cfg.scope)
     except NotifyError as exc:
         # Policy violations are permanent: report as a non-retryable 4xx-style failure.
         return Attempt(400, str(exc))

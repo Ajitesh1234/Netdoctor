@@ -416,6 +416,31 @@ def _became_private() -> Finding:
     )
 
 
+def _left_scope(redirected: bool) -> Finding:
+    if redirected:
+        return Finding(
+            WARN,
+            "REDIRECT_OUT_OF_SCOPE",
+            "The site redirects to a host outside your scope, which was not followed.",
+            "If you are allowed to test it, add it to the scope file.",
+        )
+    return Finding(
+        WARN,
+        "ADDRESS_OUT_OF_SCOPE",
+        "The name moved to an address outside your scope during the test, so part of it was not run.",
+        "Check what the name points at, and your scope file.",
+    )
+
+
+def _not_followed() -> Finding:
+    return Finding(
+        WARN,
+        "REDIRECT_NOT_FOLLOWED",
+        "The site redirects to another host, which was not followed because third-party contact is off.",
+        "To test it, give that host as a target of its own.",
+    )
+
+
 def _tls(tls: TlsResult | None, rep: TargetReport, cfg: Config, out: list[Finding]) -> None:
     if tls is None:
         return
@@ -435,6 +460,9 @@ def _tls(tls: TlsResult | None, rep: TargetReport, cfg: Config, out: list[Findin
     kind = tls.error_kind
     if kind == "blocked":
         out.append(_became_private())
+        return
+    if kind == "out_of_scope":
+        out.append(_left_scope(redirected=False))
         return
     table = {
         "cert_expired": (
@@ -601,6 +629,13 @@ def _http(rep: TargetReport, cfg: Config, out: list[Finding]) -> None:
 
     if not http.ok:
         redirected = bool(http.hops)
+        if http.error_kind == "third_party":
+            out.append(_not_followed())
+            return
+        if http.error_kind == "out_of_scope":
+            if not any(f.code.endswith("_OUT_OF_SCOPE") for f in out):
+                out.append(_left_scope(redirected))
+            return
         if http.error_kind == "blocked" and not redirected:  # the name moved; nothing redirected us
             if not any(f.code == "ADDRESS_BECAME_PRIVATE" for f in out):
                 out.append(_became_private())

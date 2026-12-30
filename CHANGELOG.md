@@ -4,6 +4,28 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 and the project follows [Semantic Versioning](https://semver.org/). JSON output is versioned separately
 via `schema_version`.
 
+## [1.5.0] - 2026-12-31
+
+### Added
+- **STARTTLS audit:** `--audit` now checks TLS and certificates on `smtp`, `submission`, `imap`, `pop3`, `ftp` and
+  `postgres` servers.
+- **Target lists:** `-iL FILE` reads targets from a file, and `-f jsonl` prints one report per line.
+- **Engagements:** `--scope FILE` (only contact listed hosts), `--no-third-party` (contact only your targets and your
+  system's DNS) and `--activity-log FILE`. `netdoctor-mcp` accepts `--scope` and `--activity-log`.
+- **Evidence:** audit warnings and failures show what was observed and the NIST, RFC or OWASP reference behind the
+  check, in text, Markdown, HTML, JSON and SARIF.
+- Finding codes `ADDRESS_OUT_OF_SCOPE`, `REDIRECT_OUT_OF_SCOPE` and `REDIRECT_NOT_FOLLOWED`.
+
+### Fixed
+- A malformed TLS ServerHello could be counted as a successful handshake.
+- Services that start with TLS (such as `smtps`) were not audited when the protocol check failed.
+
+### Changed
+- A DMARC record in test mode (`t=y`) is graded by the policy that is actually applied.
+- Query strings and session values are removed from header evidence.
+- The forward-secrecy advice now follows RFC 10015: ECDHE only, or TLS 1.3.
+- JSON audit entries gain `evidence` and `references`; `schema_version` is unchanged.
+
 ## [1.4.1] - 2026-12-28
 
 ### Fixed

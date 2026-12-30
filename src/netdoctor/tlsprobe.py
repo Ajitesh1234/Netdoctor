@@ -50,6 +50,9 @@ _CHUNK = 100  # some servers read only the start of a very long list
 _RETRIES = 3
 _PATIENCE = 8  # times the timeout: after this, what is still open stays unknown
 
+Upgrade = Callable[[socket.socket], None]
+"""Takes a fresh connection to where TLS starts (STARTTLS and friends)."""
+
 
 def _chunks(codes: tuple[int, ...]) -> list[tuple[int, ...]]:
     return [codes[i : i + _CHUNK] for i in range(0, len(codes), _CHUNK)]
@@ -74,6 +77,8 @@ class Survey:
     static_rsa: str | bool | None = None
     pq: str | bool | None = None
     chain: list[bytes] = field(default_factory=list)
+    note: str = ""
+    """Why the server could not be tested, when there is more to say than silence."""
 
 
 # --------------------------------------------------------------------------- the hello
@@ -120,6 +125,8 @@ def client_hello(host: str, version: int, ciphers: tuple[int, ...], groups: tupl
 
 # --------------------------------------------------------------------------- the answer
 def _server_hello(body: bytes, reply: Reply) -> None:
+    if len(body) < 38 or len(body) < 38 + body[34]:  # version, random, session id, cipher, compression
+        raise struct.error("ServerHello is too short")
     reply.version = struct.unpack_from("!H", body, 0)[0]
     retry = body[2:34] == _HELLO_RETRY
     at = 35 + body[34]
@@ -180,8 +187,11 @@ def _read(sock: socket.socket, deadline: float, want_chain: bool) -> Reply:
                 length = int.from_bytes(messages[1:4], "big")
                 message, body, messages = messages[0], messages[4 : 4 + length], messages[4 + length :]
                 if message == 2:
+                    try:
+                        _server_hello(body, reply)
+                    except (struct.error, IndexError):
+                        return Reply("not_tls")  # nonsense is not a refusal, and earns no pass
                     reply.kind = "hello"
-                    _server_hello(body, reply)
                     if not want_chain or reply.version == TLS13:
                         return reply
                 elif message == 11 and reply.kind == "hello":
@@ -199,20 +209,28 @@ def hello(
     host: str,
     port: int,
     timeout: float,
-    public_only: bool,
+    limits: netguard.Limits,
     version: int,
     ciphers: tuple[int, ...],
     groups: tuple[int, ...] = _CLASSIC_GROUPS,
     want_chain: bool = False,
+    upgrade: Upgrade | None = None,
 ) -> Reply:
     deadline = time.monotonic() + timeout
     try:
-        sock = netguard.create_connection(host, port, timeout, public_only)
+        sock = netguard.create_connection(host, port, timeout, limits)
     except netguard.BlockedTargetError:
         raise
     except OSError:
         return Reply("unreachable")
     with sock:
+        if upgrade is not None:
+            try:
+                upgrade(sock)
+            except (OSError, ValueError):
+                return Reply("unreachable")  # never got as far as TLS, so this is not a refusal
+        if upgrade is not None:
+            deadline = time.monotonic() + timeout  # a slow opening exchange must not use up the handshake's time
         try:
             sock.settimeout(timeout)
             sock.sendall(client_hello(host, version, ciphers, groups))
@@ -224,31 +242,36 @@ def hello(
 
 
 # --------------------------------------------------------------------------- the survey
-def _fetch_certificates(host: str, port: int, timeout: float, public_only: bool) -> list[bytes]:
+def _fetch_certificates(
+    host: str, port: int, timeout: float, limits: netguard.Limits, upgrade: Upgrade | None = None
+) -> list[bytes]:
     """For TLS 1.3, where certificates are encrypted: let OpenSSL do the handshake."""
     ctx = ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # we read the certificate to grade it; trust is checked elsewhere
     try:
-        with (
-            netguard.create_connection(host, port, timeout, public_only) as sock,
-            ctx.wrap_socket(sock, server_hostname=host) as tls,
-        ):
-            get_chain = getattr(tls, "get_unverified_chain", None)  # Python 3.13+
-            if get_chain is not None:
-                return [bytes(der) for der in get_chain()]
-            leaf = tls.getpeercert(binary_form=True)
-            return [leaf] if leaf else []
+        with netguard.create_connection(host, port, timeout, limits) as sock:
+            if upgrade is not None:
+                upgrade(sock)
+                sock.settimeout(timeout)
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                get_chain = getattr(tls, "get_unverified_chain", None)  # Python 3.13+
+                if get_chain is not None:
+                    return [bytes(der) for der in get_chain()]
+                leaf = tls.getpeercert(binary_form=True)
+                return [leaf] if leaf else []
     except (OSError, ValueError):
         return []
 
 
-def survey(host: str, port: int, timeout: float, public_only: bool = False) -> Survey:
+def survey(
+    host: str, port: int, timeout: float, limits: netguard.Limits = netguard.UNLIMITED, upgrade: Upgrade | None = None
+) -> Survey:
     def ask(
         version: int, ciphers: tuple[int, ...], groups: tuple[int, ...] = _CLASSIC_GROUPS, want_chain: bool = False
     ) -> Reply:
-        return hello(host, port, timeout, public_only, version, ciphers, groups, want_chain)
+        return hello(host, port, timeout, limits, version, ciphers, groups, want_chain, upgrade)
 
     def normal12() -> Reply:
         return ask(TLS12, _NORMAL, want_chain=True)
@@ -257,7 +280,9 @@ def survey(host: str, port: int, timeout: float, public_only: bool = False) -> S
         return ask(TLS13, _TLS13_SUITES, groups=(*PQ_GROUPS, *_CLASSIC_GROUPS))
 
     result = Survey()
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="nd-tls") as pool:
+    # servers that need an opening exchange (mail above all) often limit connections: be gentler with them
+    workers = 4 if upgrade is None else 2
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="nd-tls") as pool:
         first12, first13 = pool.submit(normal12), pool.submit(normal13)
         base12, base13 = first12.result(), first13.result()
         fallback = False
@@ -266,6 +291,8 @@ def survey(host: str, port: int, timeout: float, public_only: bool = False) -> S
             base12 = ask(TLS12, _EVERYTHING, want_chain=True)
             fallback = True
             if base12.kind != "hello":
+                if upgrade is not None and base12.kind == "unreachable":
+                    result.note = "The switch to TLS failed on later connections (servers may limit how often one client connects)."
                 return result  # does not speak TLS to us: nothing can be concluded
         result.reachable = True
 
@@ -315,6 +342,8 @@ def survey(host: str, port: int, timeout: float, public_only: bool = False) -> S
     def pq_hello() -> Reply:
         return ask(TLS13, _TLS13_SUITES, groups=tuple(PQ_GROUPS))
 
+    if upgrade is not None and any(r.kind == "unreachable" for r in replies.values()):
+        flaky = True  # it turned some connections away, so a drop elsewhere proves nothing
     replies = {key: settle(reply, repeat(key)) for key, reply in replies.items()}
     base13 = settle(base13, normal13)
     pq_reply = None
@@ -357,5 +386,5 @@ def survey(host: str, port: int, timeout: float, public_only: bool = False) -> S
     else:
         result.pq = False if result.versions[TLS13] is False else None
 
-    result.chain = base12.chain or _fetch_certificates(host, port, timeout, public_only)
+    result.chain = base12.chain or _fetch_certificates(host, port, timeout, limits, upgrade)
     return result

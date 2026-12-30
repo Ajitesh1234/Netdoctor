@@ -196,7 +196,7 @@ def test_a_name_that_turns_private_midway_is_not_called_a_tls_failure():
     from netdoctor import analysis
     from netdoctor.checks import tls
 
-    result = tls.check_tls("127.0.0.1", 9, 1, public_only=True)
+    result = tls.check_tls("127.0.0.1", 9, 1, limits=netguard.Limits(public_only=True))
     assert result.error_kind == "blocked"
     up = TcpResult(443, "93.184.216.34", "ipv4", 1, 1, 0.0)
     rep = TargetReport("x.test", "x.test", dns=DnsResult(True, ["93.184.216.34"]), tcp=[up], tls=result)
